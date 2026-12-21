@@ -113,9 +113,11 @@ export function prodConfig(): Config {
     guardLiffUrl: env('GUARD_LIFF_URL', ''),
     adminUrl: env('ADMIN_URL', ''),
     visitorPassUrl: env('VISITOR_PASS_URL', ''),
-    webhookUrl: `${env('SUPABASE_URL')}/functions/v1/line-webhook`,
+    // 預設用 api 這一支的 /line-webhook 入口（只部署 api 一支就夠）；分開部署 line-webhook 時設 WEBHOOK_URL
+    webhookUrl: env('WEBHOOK_URL', `${env('SUPABASE_URL')}/functions/v1/api/line-webhook`),
     richMenus: { resident: Deno.env.get('RICH_MENU_RESIDENT'), guard: Deno.env.get('RICH_MENU_GUARD'), manager: Deno.env.get('RICH_MENU_MANAGER') },
-    qrSecret: env('PICKUP_QR_SECRET'),
+    // 領件 QR 簽章密鑰：沒另外設定就用 service role key（只在伺服器端，不外流）
+    qrSecret: Deno.env.get('PICKUP_QR_SECRET') || env('SUPABASE_SERVICE_ROLE_KEY'),
     timeZone: env('TZ_NAME', 'Asia/Taipei'),
   };
 }

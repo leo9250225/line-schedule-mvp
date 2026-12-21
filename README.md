@@ -134,10 +134,11 @@ npm run dev         # http://localhost:8787，含示範資料
    supabase link --project-ref <ref>
    supabase db push
    supabase functions deploy api
-   supabase functions deploy cron
-   supabase functions deploy line-webhook
    ```
-   `supabase/config.toml` 已關掉這三個 function 的 JWT 驗證（改用 LINE ID Token／webhook 簽章／cron 密鑰）。
+   只要部署 `api` 這一支：它同時提供 `/functions/v1/api`（前端）、`/functions/v1/api/line-webhook?ch=…`（LINE webhook）、`/functions/v1/api/cron`（排程）。
+   `cron/`、`line-webhook/` 兩支獨立 function 仍保留，要分開部署時記得設 `WEBHOOK_URL`。
+   `supabase/config.toml` 已關掉 JWT 驗證（改用 LINE ID Token／webhook 簽章／cron 密鑰）。
+   **正式專案**：`line-schedule-mvp`（ref `galwkcpjdhygraehjebx`，東京），2026-12-21 已套用全部 migration 並設定好排程。
 
 2. **環境變數**（`supabase secrets set ...`）
 
@@ -148,24 +149,27 @@ npm run dev         # http://localhost:8787，含示範資料
    | `ADMIN_URL` | 後台網址 |
    | `LINE_CHANNEL_ACCESS_TOKEN`、`LINE_CHANNEL_SECRET`、`RESIDENT_LIFF_URL`、`GUARD_LIFF_URL`、`RICH_MENU_*` | **選填**，只給單一帳號／本機模式用；多帳號模式的密鑰都在 Vault |
    | `VISITOR_PASS_URL` | 訪客通行證頁的**一般網址**（不是 LIFF），例：`https://<你的網域>/visitor.html`，訪客不用登入 LINE 也能開 |
-   | `PICKUP_QR_SECRET` | 領件 QR 簽章密鑰，隨機 32 字元以上 |
-   | `CRON_SECRET` | cron function 呼叫密鑰 |
+   | `PICKUP_QR_SECRET` | 選填：領件 QR 簽章密鑰；沒設就用 service role key |
+   | `CRON_SECRET` | 選填：cron 呼叫密鑰；沒設就讀 Vault 裡名為 `cron_secret` 的密鑰 |
+   | `WEBHOOK_URL` | 選填：預設 `<SUPABASE_URL>/functions/v1/api/line-webhook` |
    | `ALLOWED_ORIGIN` | 前端網址（CORS），預設 `*` |
    | `SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`SUPABASE_DB_URL` | Supabase 自動提供 |
 
-3. **排程**：在 SQL Editor 啟用 `pg_cron`、`pg_net` 後執行
+3. **排程**：啟用 `pg_cron`、`pg_net`，cron 密鑰放 Vault（不出現在任何檔案）
    ```sql
+   select vault.create_secret(encode(gen_random_bytes(32), 'hex'), 'cron_secret');
    select cron.schedule('community-every-5min', '*/5 * * * *', $$
      select net.http_post(
-       url := 'https://<ref>.supabase.co/functions/v1/cron',
-       headers := jsonb_build_object('x-cron-secret', '<CRON_SECRET>'))
+       url := 'https://<ref>.supabase.co/functions/v1/api/cron',
+       headers := jsonb_build_object('x-cron-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'cron_secret')),
+       timeout_milliseconds := 60000)
    $$);
    ```
 
 4. **前端**：`web/` 放到任何靜態主機，修改 `web/config.js` 的 `apiUrl` 與後台 LIFF ID。各帳號的 LIFF Endpoint URL 一律寫成 `<頁面>?lid=<該 LIFF ID>`（例：`resident.html?lid=1650000001-abcd`），開通精靈會顯示正確網址；後端用 `lid` 找到帳號、用它的 Login channel 驗證 ID Token。LIFF 要開 `openid`、`profile` scope；保全頁要開「Scan QR」。
 
 5. **LINE 帳號開通（系統商後台 🛰️ 系統商分頁）**：建客戶公司 → 登記帳號（channel ID、secret、access token、Login channel ID、LIFF ID；secret 與 token 直接存進 Vault，之後不再顯示）→ 依序跑精靈：
-   1. Token 有效（呼叫 bot info）　2. 確認帳號名稱　3. 設定並測試 webhook（`.../line-webhook?ch=<帳號 id>`，自動設定）
+   1. Token 有效（呼叫 bot info）　2. 確認帳號名稱　3. 設定並測試 webhook（`.../api/line-webhook?ch=<帳號 id>`，自動設定）
    4. 建立圖文選單　5. 用開通專用 LINE 帳號掃 QR 開 `?setup=1`，確認 LIFF 登入與同一 Provider　6. 查方案與額度
    全部通過（verified）才能按「上線」（live）；推播只走 live 的帳號。重發 token 後在同一頁「更新憑證」，舊密鑰從 Vault 刪除、檢查重跑。
    Vault 需要 `supabase_vault` extension（Supabase 預設已開）。
