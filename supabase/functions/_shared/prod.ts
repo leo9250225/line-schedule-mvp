@@ -11,6 +11,9 @@ const env = (k: string, d?: string) => {
   return v;
 };
 
+// 前端（GitHub Pages）網址；可用環境變數 WEB_BASE_URL 覆蓋
+const WEB_BASE = env('WEB_BASE_URL', 'https://leo9250225.github.io/line-schedule-mvp').replace(/\/$/, '');
+
 let pg: ReturnType<typeof postgres> | null = null;
 function wrap(q: any): Sql {
   return {
@@ -111,8 +114,8 @@ export function prodConfig(): Config {
   return {
     residentLiffUrl: env('RESIDENT_LIFF_URL', ''),
     guardLiffUrl: env('GUARD_LIFF_URL', ''),
-    adminUrl: env('ADMIN_URL', ''),
-    visitorPassUrl: env('VISITOR_PASS_URL', ''),
+    adminUrl: env('ADMIN_URL', `${WEB_BASE}/admin.html`),
+    visitorPassUrl: env('VISITOR_PASS_URL', `${WEB_BASE}/visitor.html`),
     // 預設用 api 這一支的 /line-webhook 入口（只部署 api 一支就夠）；分開部署 line-webhook 時設 WEBHOOK_URL
     webhookUrl: env('WEBHOOK_URL', `${env('SUPABASE_URL')}/functions/v1/api/line-webhook`),
     richMenus: { resident: Deno.env.get('RICH_MENU_RESIDENT'), guard: Deno.env.get('RICH_MENU_GUARD'), manager: Deno.env.get('RICH_MENU_MANAGER') },
@@ -131,7 +134,7 @@ export function prodDeps(): Deps {
     line: defaultToken ? lineClient(defaultToken) : null,
     lineFactory: (token) => lineClient(token),
     secrets: vaultSecrets(sql),
-    assets: webAssets(env('WEB_BASE_URL', '')),
+    assets: webAssets(WEB_BASE),
     storage: supabaseStorage(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY')),
     now: () => new Date(),
     verifyIdToken: Deno.env.get('DEV_AUTH') === '1' ? devVerifier() : lineVerifier(channels),
@@ -140,7 +143,7 @@ export function prodDeps(): Deps {
 }
 
 export const cors = {
-  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') ?? '*',
+  'Access-Control-Allow-Origin': Deno.env.get('ALLOWED_ORIGIN') ?? new URL(WEB_BASE).origin,
   'Access-Control-Allow-Headers': 'content-type, authorization, apikey, x-client-info',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
