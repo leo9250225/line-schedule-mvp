@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>訪客通行證</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>🚪 訪客通行證</h1></header>
+<main id="main"></main>
+<script src="vendor/qrcode.js"></script>
+<script>
+// 不需登入：通行碼放在網址 # 後面（不會送到伺服器），到管理中心出示給保全掃描
+const p = new URLSearchParams(location.hash.slice(1));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const main = document.getElementById('main');
+if (!p.get('t')) {
+  main.innerHTML = '<div class="card">通行證連結不完整，請向邀請您的住戶重新索取。</div>';
+} else {
+  const q = qrcode(0, 'M');
+  q.addData(p.get('t'));
+  q.make();
+  const at = p.get('at') ? new Date(p.get('at')) : null;
+  const fmt = (d) => d.toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  main.innerHTML = `<div class="card center">
+    <h2>${esc(p.get('s') || '')}</h2>
+    <p class="big">${esc(p.get('n') || '')}</p>
+    ${at ? `<p>預計到訪：${fmt(at)}</p>` : ''}
+    <div class="qr">${q.createSvgTag({ cellSize: 6, margin: 2, scalable: true })}</div>
+    <p>抵達時請向管理中心出示此 QR Code</p>
+    ${at ? `<p class="muted">有效時間：${fmt(new Date(at.getTime() - 4 * 3600e3))} ～ ${fmt(new Date(at.getTime() + 4 * 3600e3))}，限用一次</p>` : ''}
+  </div>`;
+}
+</script>
+</body>
+</html>

@@ -62,7 +62,7 @@ export async function createDeps() {
   const deps: Deps = {
     sql, line, storage, now: clock.now, verifyIdToken: devVerifier(),
     config: {
-      residentLiffUrl: 'https://liff.line.me/resident', guardLiffUrl: 'https://liff.line.me/guard', adminUrl: 'https://admin.test',
+      residentLiffUrl: 'https://liff.line.me/resident', guardLiffUrl: 'https://liff.line.me/guard', adminUrl: 'https://admin.test', visitorPassUrl: 'https://web.test/visitor.html',
       richMenus: { resident: 'rm-resident', guard: 'rm-guard', manager: 'rm-manager' }, qrSecret: 'test-secret', timeZone: 'Asia/Taipei',
     },
   };
@@ -103,4 +103,9 @@ export async function bindResident(t: Awaited<ReturnType<typeof createDeps>>, s:
   await t.call(primary ? primary.line_user_id : 'U_mgr', 'member_decide', { unit_id: u.id, membership_id: m.id, approve: true });
   void pending;
   return m.id as string;
+}
+
+/** 開啟第二階段模組 */
+export async function enableStage2(t: Awaited<ReturnType<typeof createDeps>>, siteId: string) {
+  await t.call('U_admin', 'site_update_modules', { site_id: siteId, modules: ['schedule', 'residents', 'notices', 'parcels', 'visitors', 'facilities', 'repairs'] });
 }

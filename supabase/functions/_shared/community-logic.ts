@@ -227,3 +227,130 @@ export function decodeDataUrl(dataUrl: string, maxBytes = 3_000_000): { bytes: U
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return { bytes, contentType: m[1], ext: m[2] === 'jpeg' ? 'jpg' : m[2] };
 }
+
+// ================= 第二階段 =================
+
+// ---------- 時區 ----------
+
+/** 某時區的本地日期、時間 → UTC Date（例：'2026-12-25','19:00','Asia/Taipei'） */
+export function zonedToUtc(date: string, time: string, timeZone: string): Date {
+  const [y, mo, d] = date.split('-').map(Number);
+  const [h, mi] = time.split(':').map(Number);
+  const guess = Date.UTC(y, mo - 1, d, h, mi);
+  const off = tzOffsetMinutes(new Date(guess), timeZone);
+  const t = guess - off * 60_000;
+  const off2 = tzOffsetMinutes(new Date(t), timeZone); // 夏令時間交界再修正一次
+  return new Date(guess - off2 * 60_000);
+}
+
+export function tzOffsetMinutes(d: Date, timeZone: string): number {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const p = Object.fromEntries(f.formatToParts(d).map((x) => [x.type, x.value]));
+  const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  return Math.round((asUtc - Math.floor(d.getTime() / 60_000) * 60_000) / 60_000);
+}
+
+/** 本地日期字串、星期（0=日）、分鐘數 */
+export function localInfo(d: Date, timeZone: string): { date: string; weekday: number; minutes: number } {
+  const f = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' });
+  const p = Object.fromEntries(f.formatToParts(d).map((x) => [x.type, x.value]));
+  const wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday);
+  return { date: `${p.year}-${p.month}-${p.day}`, weekday: wd, minutes: +p.hour * 60 + +p.minute };
+}
+
+export function addDays(date: string, n: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/** 該時間所在的本地月份第一天 'YYYY-MM-01' */
+export function monthKey(d: Date, timeZone: string): string {
+  return localInfo(d, timeZone).date.slice(0, 8) + '01';
+}
+
+/** 該時間所在本地週（週一開始）的 [起, 迄) UTC */
+export function weekRange(d: Date, timeZone: string): [Date, Date] {
+  const { date, weekday } = localInfo(d, timeZone);
+  const monday = addDays(date, -((weekday + 6) % 7));
+  return [zonedToUtc(monday, '00:00', timeZone), zonedToUtc(addDays(monday, 7), '00:00', timeZone)];
+}
+
+// ---------- 公設 ----------
+
+export interface OpenRule { weekday: number; start: string; end: string }
+export interface FacilityRules { open_rules: OpenRule[]; slot_minutes: number }
+
+const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+export function validateOpenRules(rules: unknown): OpenRule[] {
+  if (!Array.isArray(rules) || rules.length === 0) throw new Error('請設定開放時段');
+  return rules.map((r: any) => {
+    const ok = Number.isInteger(r?.weekday) && r.weekday >= 0 && r.weekday <= 6 && /^\d{2}:\d{2}$/.test(r?.start) && /^\d{2}:\d{2}$/.test(r?.end) && toMin(r.start) < toMin(r.end);
+    if (!ok) throw new Error('開放時段格式錯誤');
+    return { weekday: r.weekday, start: r.start, end: r.end };
+  });
+}
+
+/** 某本地日期的所有時段 */
+export function slotsForDate(f: FacilityRules, date: string, timeZone: string): { start: Date; end: Date; label: string }[] {
+  const weekday = new Date(`${date}T00:00:00Z`).getUTCDay();
+  const out: { start: Date; end: Date; label: string }[] = [];
+  for (const r of f.open_rules.filter((x) => x.weekday === weekday)) {
+    for (let m = toMin(r.start); m + f.slot_minutes <= toMin(r.end); m += f.slot_minutes) {
+      out.push({ start: zonedToUtc(date, fromMin(m), timeZone), end: zonedToUtc(date, fromMin(m + f.slot_minutes), timeZone), label: `${fromMin(m)}-${fromMin(m + f.slot_minutes)}` });
+    }
+  }
+  return out.sort((a, b) => a.start.getTime() - b.start.getTime());
+}
+
+/** 開始時間是否是一個合法時段 */
+export function findSlot(f: FacilityRules, start: Date, timeZone: string): { start: Date; end: Date } | null {
+  const { date } = localInfo(start, timeZone);
+  return slotsForDate(f, date, timeZone).find((s) => s.start.getTime() === start.getTime()) ?? null;
+}
+
+// ---------- 訪客 ----------
+
+export const VISITOR_WINDOW_HOURS = 4;
+
+export function randomToken(bytes = 18): string {
+  const a = new Uint8Array(bytes);
+  crypto.getRandomValues(a);
+  let s = '';
+  for (const b of a) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** 預約訪客 QR：預計到訪時間 ±4 小時內有效 */
+export function visitorWindowOk(expectedAt: Date | string | null, now: Date): boolean {
+  if (!expectedAt) return false;
+  return Math.abs(now.getTime() - new Date(expectedAt).getTime()) <= VISITOR_WINDOW_HOURS * 3_600_000;
+}
+
+// ---------- 報修 ----------
+
+export const REPAIR_CATEGORIES = ['plumbing_electric', 'elevator', 'access', 'cleaning', 'other'] as const;
+export const REPAIR_CATEGORY_LABEL: Record<string, string> = { plumbing_electric: '水電', elevator: '電梯', access: '門禁', cleaning: '清潔', other: '其他' };
+export const REPAIR_STATUS_LABEL: Record<string, string> = {
+  received: '已受理', assigned: '已派工', in_progress: '處理中', await_confirm: '待住戶確認', closed: '結案', rejected: '不受理',
+};
+export const REPAIR_AUTO_CLOSE_DAYS = 7;
+export const REPAIR_OVERDUE_DAYS = 7;
+
+/** 總幹事可做的狀態變更（派工另有動作，需處理委員核准） */
+const MANAGER_TRANSITIONS: Record<string, string[]> = {
+  received: ['rejected'],
+  assigned: ['in_progress', 'rejected'],
+  in_progress: ['await_confirm', 'assigned'],
+  await_confirm: ['in_progress', 'closed'],
+};
+
+export function canManagerMove(from: string, to: string): boolean {
+  return (MANAGER_TRANSITIONS[from] ?? []).includes(to);
+}
+
+export function needsCommittee(estimatedCost: number | null, threshold: number): boolean {
+  return estimatedCost !== null && estimatedCost > threshold;
+}

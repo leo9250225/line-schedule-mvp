@@ -31,6 +31,8 @@ export interface Config {
   residentLiffUrl: string;
   guardLiffUrl: string;
   adminUrl: string;
+  /** 訪客通行證頁（visitor.html），不需登入，QR 內容放在網址 # 後面 */
+  visitorPassUrl: string;
   richMenus: { resident?: string; guard?: string; manager?: string };
   /** 領件 QR Code 的 HMAC 密鑰 */
   qrSecret: string;

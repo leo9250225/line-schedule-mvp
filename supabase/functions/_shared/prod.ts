@@ -62,6 +62,7 @@ export function prodConfig(): Config {
     residentLiffUrl: env('RESIDENT_LIFF_URL', ''),
     guardLiffUrl: env('GUARD_LIFF_URL', ''),
     adminUrl: env('ADMIN_URL', ''),
+    visitorPassUrl: env('VISITOR_PASS_URL', ''),
     richMenus: { resident: Deno.env.get('RICH_MENU_RESIDENT'), guard: Deno.env.get('RICH_MENU_GUARD'), manager: Deno.env.get('RICH_MENU_MANAGER') },
     qrSecret: env('PICKUP_QR_SECRET'),
     timeZone: env('TZ_NAME', 'Asia/Taipei'),

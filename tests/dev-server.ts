@@ -5,7 +5,7 @@
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
-import { createDeps, bindResident, seedSite } from './helpers.ts';
+import { createDeps, bindResident, seedSite, enableStage2 } from './helpers.ts';
 import { handleApi } from '../supabase/functions/_shared/router.ts';
 import { runCommunityCron } from '../supabase/functions/_shared/community-cron.ts';
 import { handleWebhookEvents } from '../supabase/functions/_shared/webhook.ts';
@@ -18,6 +18,7 @@ t.storage.base = `${base}/storage`;
 t.deps.config.residentLiffUrl = `${base}/resident.html`;
 t.deps.config.guardLiffUrl = `${base}/index.html`;
 t.deps.config.adminUrl = `${base}/admin.html`;
+t.deps.config.visitorPassUrl = `${base}/visitor.html`;
 t.deps.now = () => new Date();
 
 // 假 LINE：推播印在終端機，也可在 /dev/line 查看
@@ -32,7 +33,18 @@ if (process.argv.includes('--seed')) {
   await bindResident(t, s, 'U_r2', '2F-1', '李大華');
   await t.call('U_mgr', 'notice_create', { site_id: s.site.id, title: '歡迎使用 LINE 社區服務', body: '公告、包裹通知都會在這裡。\n有問題請洽管理中心。', category: 'general', pinned: true });
   await t.call('U_guard', 'parcel_log', { site_id: s.site.id, unit_id: s.unit['1F-1'].id, kind: 'parcel', carrier: '黑貓', recipient_name: '王小明', location: 'A 櫃' });
+  // 第二階段示範資料：模組、公設、廠商、委員
+  await enableStage2(t, s.site.id);
+  const allDays = [0, 1, 2, 3, 4, 5, 6];
+  await t.call('U_mgr', 'facility_save', { site_id: s.site.id, name: '健身房', open_rules: allDays.map((weekday) => ({ weekday, start: '06:00', end: '22:00' })), slot_minutes: 60, capacity: 3, cost_points: 1 });
+  await t.call('U_mgr', 'facility_save', { site_id: s.site.id, name: 'KTV 室', open_rules: allDays.map((weekday) => ({ weekday, start: '10:00', end: '22:00' })), slot_minutes: 120, capacity: 1, cost_points: 3, lottery: true, lottery_draw_hours: 48 });
+  await t.call('U_mgr', 'vendor_save', { site_id: s.site.id, name: '大明水電', category: '水電', phone: '02-1234-5678' });
+  await t.call('U_mgr', 'vendor_save', { site_id: s.site.id, name: '永安電梯', category: '電梯', phone: '02-8765-4321' });
+  const inv = await t.call('U_admin', 'staff_invite_create', { site_id: s.site.id, role: 'committee', display_name: '陳主委' });
+  await t.call('U_cm', 'staff_invite_accept', { code: inv.code });
+  await t.call('U_r1', 'repair_create', { site_id: s.site.id, unit_id: s.unit['1F-1'].id, location: '1F-1 浴室', category: 'plumbing_electric', description: '洗手台漏水' });
   console.log(`示範社區代碼 ${s.site.code}；3F-1 驗證碼 ${s.unit['3F-1'].bind_code}`);
+  console.log(`管委會   ${base}/admin.html?dev=U_cm`);
   console.log(`公司主管 ${base}/admin.html?dev=U_admin`);
   console.log(`總幹事   ${base}/admin.html?dev=U_mgr`);
   console.log(`保全     ${base}/index.html?dev=U_guard`);

@@ -37,16 +37,82 @@ function renderGuardBind() {
 let counterView = 'log';
 async function renderCounter() {
   if (!SITE) { $('#main').innerHTML = '<div class="card">尚未派駐社區，請洽主管。</div>'; return; }
-  if (!SITE.modules.includes('parcels')) { $('#main').innerHTML = '<div class="card">這個社區尚未開啟包裹功能。</div>'; return; }
+  const views = [
+    ['parcels', 'log', '📥 登記'], ['parcels', 'pickup', '✍️ 領件'], ['parcels', 'list', '📋 待領'],
+    ['visitors', 'visitors', '🚪 訪客'], ['repairs', 'repair', '🔧 報修'],
+  ].filter(([m]) => SITE.modules.includes(m));
+  if (!views.length) { $('#main').innerHTML = '<div class="card">這個社區尚未開啟櫃台功能。</div>'; return; }
+  if (!views.some((v) => v[1] === counterView)) counterView = views[0][1];
   if (!UNITS.length) UNITS = await api('unit_options', { site_id: SITE.id });
+  clearInterval(window.visitorTimer);
   $('#main').innerHTML = `
     <div class="row noprint" style="margin-bottom:12px">
-      <button class="btn ${counterView === 'log' ? '' : 'sub'} grow" data-v="log">📥 登記</button>
-      <button class="btn ${counterView === 'pickup' ? '' : 'sub'} grow" data-v="pickup">✍️ 領件</button>
-      <button class="btn ${counterView === 'list' ? '' : 'sub'} grow" data-v="list">📋 待領</button>
+      ${views.map(([, v, label]) => `<button class="btn ${counterView === v ? '' : 'sub'} grow sm" data-v="${v}">${label}</button>`).join('')}
     </div><div id="cv"></div>`;
   $$('[data-v]').forEach((b) => b.onclick = () => { counterView = b.dataset.v; renderCounter(); });
-  ({ log: viewLog, pickup: viewPickup, list: viewList })[counterView]();
+  ({ log: viewLog, pickup: viewPickup, list: viewList, visitors: viewVisitors, repair: viewRepair })[counterView]();
+}
+
+// ---------- 訪客 ----------
+async function viewVisitors() {
+  $('#cv').innerHTML = `<div class="card">
+      <button class="btn block" id="vs_scan">📷 掃描訪客通行證</button>
+      <div id="vs_result"></div></div>
+    <div class="card"><h2>臨時訪客登記</h2>
+      <label>拜訪戶號</label><select id="vw_unit">${unitOptions()}</select>
+      <div class="row"><div class="grow"><label>訪客姓名</label><input id="vw_name"></div>
+        <div style="width:90px"><label>人數</label><input id="vw_count" type="number" value="1" min="1"></div></div>
+      <label>車號（選填）</label><input id="vw_plate">
+      <button class="btn block" id="vw_go">通知住戶確認</button></div>
+    <div id="vs_lists"></div>`;
+  $('#vs_scan').onclick = (e) => run(e.target, async () => {
+    const token = await scanQr();
+    if (!token) return;
+    const r = await api('visitor_check_in_qr', { site_id: SITE.id, token });
+    $('#vs_result').innerHTML = `<p class="center"><span class="tag green">✅ 已登記入內</span><br><b class="big">${esc(r.visitor_name)}</b><br>${r.headcount} 人　${esc(r.plate_no || '')}　→ ${esc(r.unit_text)}</p>`;
+    loadVisitorLists();
+  });
+  $('#vw_go').onclick = (e) => run(e.target, async () => {
+    if (!$('#vw_unit').value) throw new Error('請選擇戶號');
+    const r = await api('visitor_walk_in', { site_id: SITE.id, unit_id: $('#vw_unit').value, visitor_name: $('#vw_name').value, headcount: Number($('#vw_count').value), plate_no: $('#vw_plate').value });
+    toast(r.notified ? '已用 LINE 通知住戶，等住戶按同意' : '這戶沒有人綁 LINE，請用對講機確認後按「代為同意」');
+    $('#vw_name').value = ''; $('#vw_plate').value = '';
+    loadVisitorLists();
+  });
+  await loadVisitorLists();
+  window.visitorTimer = setInterval(() => counterView === 'visitors' && document.visibilityState === 'visible' && loadVisitorLists().catch(() => {}), 10000);
+}
+
+async function loadVisitorLists() {
+  const r = await api('visitor_counter_list', { site_id: SITE.id });
+  const row = (v, btns) => `<div class="item row"><div class="grow"><b>${esc(v.visitor_name)}</b> ${v.headcount} 人 ${esc(v.plate_no || '')} → ${esc(v.unit_text)}
+    <div class="muted">${v.checked_in_at ? fmtTime(v.checked_in_at) + ' 入內' : v.expected_at ? '預計 ' + fmtTime(v.expected_at) : ''}${v.checked_out_at ? '｜' + fmtTime(v.checked_out_at) + ' 離開' : ''}</div></div>${btns}</div>`;
+  const sec = (title, list, btns, cls = '') => list.length ? `<div class="card list ${cls}"><h2>${title}（${list.length}）</h2>${list.map((v) => row(v, btns(v))).join('')}</div>` : '';
+  $('#vs_lists').innerHTML =
+    sec('⚠️ 交班事項：昨天以前入內未離開', r.handover, (v) => `<button class="btn sm" data-out="${v.id}">離開</button>`) +
+    sec('⏳ 等住戶確認', r.waiting, (v) => `<button class="btn sub sm" data-gok="${v.id}">代為同意</button><button class="btn danger sm" data-gno="${v.id}">拒絕</button>`) +
+    sec('🏠 館內訪客', r.inside, (v) => `<button class="btn sm" data-out="${v.id}">離開</button>`) +
+    sec('📅 今日預約', r.expected, () => '') +
+    sec('今日已離開', r.left, () => '');
+  $$('[data-out]').forEach((b) => b.onclick = () => run(b, async () => { await api('visitor_check_out', { id: b.dataset.out }); loadVisitorLists(); }));
+  $$('[data-gok]').forEach((b) => b.onclick = () => run(b, async () => { await api('visitor_guard_decide', { id: b.dataset.gok, approve: true }); loadVisitorLists(); }));
+  $$('[data-gno]').forEach((b) => b.onclick = () => run(b, async () => { await api('visitor_guard_decide', { id: b.dataset.gno, approve: false }); loadVisitorLists(); }));
+}
+
+// ---------- 巡邏報修 ----------
+function viewRepair() {
+  $('#cv').innerHTML = `<div class="card"><h2>巡邏發現問題</h2>
+    <label>位置</label><input id="gr_loc" placeholder="例：B2 停車場、3F 走廊">
+    <label>類別</label><select id="gr_cat"><option value="plumbing_electric">水電</option><option value="elevator">電梯</option><option value="access">門禁</option><option value="cleaning">清潔</option><option value="other">其他</option></select>
+    <label>描述</label><textarea id="gr_desc"></textarea>
+    <label>照片（最多 4 張）</label><input type="file" id="gr_photo" accept="image/*" capture="environment" multiple>
+    <button class="btn block" id="gr_go">送出給總幹事</button></div>`;
+  $('#gr_go').onclick = (e) => run(e.target, async () => {
+    const files = [...$('#gr_photo').files];
+    if (files.length > 4) throw new Error('照片最多 4 張');
+    await api('repair_create', { site_id: SITE.id, as_guard: true, location: $('#gr_loc').value, category: $('#gr_cat').value, description: $('#gr_desc').value, photos: await Promise.all(files.map((f) => fileToDataUrl(f))) });
+    toast('已送出'); viewRepair();
+  });
 }
 
 const unitOptions = () => '<option value="">請選擇</option>' + UNITS.map((u) => `<option value="${u.id}">${esc(u.building ? u.building + ' ' : '')}${esc(u.unit_no)}</option>`).join('');
@@ -162,7 +228,7 @@ async function start() {
   SITE = ME.sites.find((s) => s.id === ME.guard.site_id) || null;
   $('#nav').classList.remove('hidden');
   const q = new URLSearchParams(location.search);
-  if (['log', 'pickup', 'list'].includes(q.get('v'))) counterView = q.get('v');
+  if (['log', 'pickup', 'list', 'visitors', 'repair'].includes(q.get('v'))) counterView = q.get('v');
   const tab = ['counter', 'shifts', 'leave'].includes(q.get('tab')) ? q.get('tab') : 'counter';
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   show(tab);

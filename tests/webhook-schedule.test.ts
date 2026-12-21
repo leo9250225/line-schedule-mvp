@@ -32,7 +32,7 @@ test('關鍵字「包裹」用 Reply 回覆待領清單（不算推播則數）'
   await handleWebhookEvents(t.deps, [{ type: 'message', replyToken: 'rt3', source: { userId: 'U_r1' }, message: { type: 'text', text: '你好' } }]);
   assert.match((t.line.sent.at(-1)!.messages[0] as any).text, /選單/);
   await handleWebhookEvents(t.deps, [{ type: 'message', replyToken: 'rt4', source: { userId: 'U_r1' }, message: { type: 'text', text: '報修' } }]);
-  assert.match((t.line.sent.at(-1)!.messages[0] as any).text, /線上報修」即將推出/);
+  assert.match((t.line.sent.at(-1)!.messages[0] as any).text, /線上報修請點：\n.*page=repairs/);
   const [{ n }] = await t.sql.query(`select count(*)::int as n from notification_log`);
   assert.equal(n, 3, '只有綁定審核、歡迎訊息、冷藏件推播計則數，Reply 不計');
 });

@@ -32,8 +32,10 @@ async function api(action, body = {}) {
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtTime = (d) => d ? new Date(d).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-const fmtDate = (d) => d ? new Date(d).toLocaleDateString('zh-TW') : '';
+const TZ = 'Asia/Taipei'; // 一律以台灣時間顯示，不受手機時區影響
+const fmtTime = (d) => d ? new Date(d).toLocaleString('zh-TW', { timeZone: TZ, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+const fmtHm = (d) => d ? new Date(d).toLocaleTimeString('zh-TW', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+const fmtDate = (d) => d ? new Date(d).toLocaleDateString('zh-TW', { timeZone: TZ }) : '';
 const KIND = { parcel: '包裹', registered: '掛號', cold: '冷藏', large: '大型', other: '其他' };
 const CAT = { general: '一般', outage: '停水停電', event: '活動', urgent: '緊急' };
 const REL = { owner: '屋主', tenant: '租客', family: '家屬' };

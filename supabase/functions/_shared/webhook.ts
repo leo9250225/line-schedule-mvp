@@ -2,6 +2,7 @@
 import type { Deps, LineMessage } from './deps.ts';
 import { loadCaller } from './auth.ts';
 import { decideMember } from './community.ts';
+import { decideVisitor } from './community2.ts';
 import { PARCEL_KIND_LABEL, unitLabel } from './community-logic.ts';
 import { AppError } from './deps.ts';
 
@@ -42,9 +43,11 @@ async function parcelReply(deps: Deps, userId: string): Promise<LineMessage[]> {
   return [{ type: 'text', text: `${text}\n\n領件 QR Code：${deps.config.residentLiffUrl}?page=parcels`.slice(0, 4900) }];
 }
 
-const HELP = '請使用下方選單操作：\n・公告、我的包裹、領件 QR Code 都在「住戶頁」\n・輸入「包裹」可查詢待領件數';
-/** 圖文選單上尚未開放的功能 */
-const COMING_SOON: Record<string, string> = { '訪客': '訪客預約', '公設': '公設預約', '報修': '線上報修', '交班': '交班事項' };
+const HELP = '請使用下方選單操作：\n・公告、包裹、訪客、公設、報修都在「住戶頁」\n・輸入「包裹」可查詢待領件數';
+/** 關鍵字 → 頁面連結（Reply 免費） */
+const LINKS: Record<string, [string, string]> = {
+  '報修': ['線上報修', 'repairs'], '訪客': ['訪客預約', 'visitors'], '公設': ['公設預約', 'facilities'], '公告': ['社區公告', 'notices'],
+};
 
 export async function handleWebhookEvents(deps: Deps, events: any[]): Promise<void> {
   for (const ev of events) {
@@ -54,11 +57,23 @@ export async function handleWebhookEvents(deps: Deps, events: any[]): Promise<vo
       if (ev.type === 'message' && ev.message?.type === 'text') {
         const text = String(ev.message.text).trim();
         if (text === '包裹') await deps.line.reply(ev.replyToken, await parcelReply(deps, userId));
-        else if (Object.hasOwn(COMING_SOON, text)) await deps.line.reply(ev.replyToken, [{ type: 'text', text: `「${COMING_SOON[text]}」即將推出，敬請期待！目前請洽管理中心。` }]);
+        else if (Object.hasOwn(LINKS, text)) {
+          const [name, page] = LINKS[text];
+          await deps.line.reply(ev.replyToken, [{ type: 'text', text: `${name}請點：\n${deps.config.residentLiffUrl}?page=${page}` }]);
+        } else if (text === '交班') await deps.line.reply(ev.replyToken, [{ type: 'text', text: `交班事項請點：\n${deps.config.guardLiffUrl}?tab=counter&v=visitors` }]);
         else await deps.line.reply(ev.replyToken, [{ type: 'text', text: HELP }]);
       } else if (ev.type === 'postback') {
         const p = new URLSearchParams(ev.postback?.data ?? '');
-        if (p.get('act') === 'member') {
+        if (p.get('act') === 'visitor') {
+          const caller = await loadCaller(deps.sql, userId);
+          let msg = p.get('ok') === '1' ? '已同意，管理中心會讓訪客上樓。' : '已拒絕，管理中心會婉拒訪客。';
+          try {
+            await decideVisitor(deps, caller, p.get('id') ?? '', p.get('ok') === '1');
+          } catch (e) {
+            msg = e instanceof AppError ? e.message : '處理失敗，請直接聯絡管理中心';
+          }
+          await deps.line.reply(ev.replyToken, [{ type: 'text', text: msg }]);
+        } else if (p.get('act') === 'member') {
           const caller = await loadCaller(deps.sql, userId);
           let msg = p.get('ok') === '1' ? '已同意。' : '已拒絕。';
           try {

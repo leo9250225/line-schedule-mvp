@@ -6,9 +6,9 @@
       ["📢 公告", "uri", "{RESIDENT_LIFF_URL}?page=notices"],
       ["📦 我的包裹", "uri", "{RESIDENT_LIFF_URL}?page=parcels"],
       ["🔍 查包裹", "message", "包裹"],
-      ["👥 訪客預約（即將推出）", "message", "訪客"],
-      ["🏊 公設預約（即將推出）", "message", "公設"],
-      ["🔧 報修（即將推出）", "message", "報修"]
+      ["👥 訪客預約", "uri", "{RESIDENT_LIFF_URL}?page=visitors"],
+      ["🏊 公設預約", "uri", "{RESIDENT_LIFF_URL}?page=facilities"],
+      ["🔧 報修", "uri", "{RESIDENT_LIFF_URL}?page=repairs"]
     ]
   },
   "guard": {
@@ -18,8 +18,8 @@
       ["📅 班表", "uri", "{GUARD_LIFF_URL}?tab=shifts"],
       ["📥 包裹登記", "uri", "{GUARD_LIFF_URL}?tab=counter"],
       ["✍️ 領件掃描", "uri", "{GUARD_LIFF_URL}?tab=counter&v=pickup"],
-      ["👥 訪客（即將推出）", "message", "訪客"],
-      ["📝 交班事項（即將推出）", "message", "交班"]
+      ["👥 訪客", "uri", "{GUARD_LIFF_URL}?tab=counter&v=visitors"],
+      ["📝 交班事項", "uri", "{GUARD_LIFF_URL}?tab=counter&v=visitors"]
     ]
   },
   "manager": {
@@ -29,7 +29,7 @@
       ["✅ 待審核", "uri", "{ADMIN_LIFF_URL}?tab=residents"],
       ["📦 逾期包裹", "uri", "{ADMIN_LIFF_URL}?tab=parcels"],
       ["📢 發公告", "uri", "{ADMIN_LIFF_URL}?tab=notices"],
-      ["🔧 未結報修（即將推出）", "message", "報修"],
+      ["🔧 未結報修", "uri", "{ADMIN_LIFF_URL}?tab=repairs"],
       ["❓ 說明", "message", "說明"]
     ]
   }

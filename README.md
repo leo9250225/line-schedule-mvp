@@ -1,9 +1,9 @@
 # line-schedule-mvp：保全 LINE 排班＋社區管理
 
-保全公司和社區共用同一個 LINE 官方帳號和同一套 Supabase。住戶不用下載 App，在 LINE 裡綁定戶號就能看公告、收包裹通知、出示領件 QR Code；保全在手機 LIFF 頁面登記包裹、掃描領件。
+保全公司和社區共用同一個 LINE 官方帳號和同一套 Supabase。住戶不用下載 App，在 LINE 裡綁定戶號就能看公告、收包裹通知、出示領件 QR Code、預約訪客與公設、線上報修；保全在手機 LIFF 頁面登記包裹與訪客、掃描領件與訪客通行證。
 
-目前完成：**排班基礎骨架**＋**社區管理第一階段**（身分、住戶與戶別、住戶綁定、圖文選單切換、公告、包裹）。
-第二階段（訪客、公設、報修）與第三階段（管理費、投票）還沒做。
+目前完成：**排班基礎骨架**＋**社區管理第一階段**（身分、住戶與戶別、住戶綁定、圖文選單切換、公告、包裹）＋**第二階段**（訪客、公設預約＋點數＋抽籤、報修＋廠商）。
+第三階段（管理費、投票）還沒做。
 
 ## 檔案結構
 
@@ -13,10 +13,13 @@ supabase/
     20261221000001_schedule_base.sql     排班基礎：sites, guards, shifts, leave_requests, notification_log
     20261221000002_community_stage1.sql  第一階段：sites 加 code/modules；memberships, units, unit_residents,
                                          staff_invites, notices, notice_reads, parcels；Storage bucket community
+    20261222000001_community_stage2.sql  第二階段：visitors, facilities, facility_bookings, point_ledger,
+                                         vendors, repair_tickets, repair_events；sites 加每月點數、報修核准門檻
   functions/
     api/            前端唯一入口：POST { action, idToken, ... }
-    cron/           每 5 分鐘：包裹合併推播、預約公告推播、早上 9 點 3 天催領
-    line-webhook/   關鍵字「包裹」用 Reply 回覆、核准按鈕 postback
+    cron/           每 5 分鐘：包裹合併推播、預約公告推播、公設抽籤開獎、每月發點；
+                    早上 9 點 3 天催領、報修 7 天自動結案；凌晨 3 點清除 1 年前訪客個資
+    line-webhook/   關鍵字「包裹／報修／訪客／公設／公告／交班」用 Reply 回覆、核准按鈕 postback
     _shared/
       deps.ts             依賴介面（DB、LINE、Storage、時鐘），正式與測試各自實作
       auth.ts             LINE ID Token 驗證、權限檢查（requireManager / requireCounter …）
@@ -24,15 +27,19 @@ supabase/
       service.ts          排班動作：保全綁定、班表、劃休、案場、邀請總幹事
       community-logic.ts  社區純邏輯：CSV 解析、個資遮蔽、包裹合併、multicast 分批、領件 QR 簽章
       community.ts        社區動作：住戶綁定／審核／遷出、公告、包裹
+      community2.ts       第二階段動作：訪客、公設（含抽籤、點數）、報修與廠商
+      util.ts             共用小工具（參數檢查、上傳圖片、簽名網址）
       community-cron.ts   排程工作
       notify.ts           推播＋寫 notification_log（記錄收件身分 membership_id）
       richmenu.ts         依身分切換圖文選單
       webhook.ts          webhook 事件處理
       prod.ts             正式環境實作（postgres、LINE API、Supabase Storage）
 web/
-  index.html     保全頁（櫃台：登記／領件／待領；班表；劃休）
-  resident.html  住戶頁（綁定、公告、我的包裹＋領件 QR）
-  admin.html     後台（總幹事：住戶名冊、公告、包裹；公司主管另有案場、保全、劃休、班表）
+  index.html     保全頁（櫃台：登記／領件／待領／訪客／巡邏報修；班表；劃休）
+  resident.html  住戶頁（綁定、公告、我的包裹＋領件 QR、訪客、公設、報修）
+  visitor.html   訪客通行證（公開頁，不用登入；住戶用 LINE 傳連結給訪客）
+  admin.html     後台（總幹事：住戶名冊、公告、包裹、訪客、公設、報修；委員：公告、公設、報修＋大額核准；
+                 公司主管另有案場、保全、劃休、班表）
   common.js / style.css / config.js / vendor/qrcode.js
 tests/           node:test＋PGlite（WASM PostgreSQL，直接套用真的 migration）
 scripts/         圖文選單建立
@@ -57,7 +64,10 @@ npm run dev         # http://localhost:8787，含示範資料
 | 公司主管 | `/admin.html?dev=U_admin` |
 | 總幹事 | `/admin.html?dev=U_mgr` |
 | 保全 | `/index.html?dev=U_guard` |
+| 管委會委員 | `/admin.html?dev=U_cm` |
 | 住戶 | `/resident.html?dev=U_r1`（未綁定：`?dev=U_new`，社區代碼與驗證碼印在終端機） |
+
+示範資料已開啟第二階段模組，並有健身房（每格 1 點）、KTV 室（3 點、抽籤）兩個公設、兩家廠商和一張報修單。保全掃訪客 QR 在瀏覽器裡會跳出輸入框，貼上通行證網址即可。
 
 手動跑排程：`curl -X POST localhost:8787/dev/cron`；模擬在 LINE 輸入文字：`curl -X POST localhost:8787/dev/say -d '{"user":"U_r1","text":"包裹"}'`。
 
@@ -75,6 +85,18 @@ npm run dev         # http://localhost:8787，含示範資料
 | 未領 3 天提醒一次、7 天列入逾期清單 | `parcels.test.ts` |
 | 保全頁只顯示戶號與收件人姓氏 | `parcels.test.ts` |
 | 關鍵字「包裹」用 Reply 回覆（不計則數） | `webhook-schedule.test.ts` |
+| **第二階段** | |
+| 訪客 QR 只能用一次、預約時間前後 4 小時內有效，到了通知住戶 | `visitors.test.ts` |
+| 無預約訪客推播住戶同意／拒絕；沒人綁 LINE 時保全可代為核准 | `visitors.test.ts` |
+| 當天未離開的訪客列入交班事項；訪客個資保留 1 年後清除 | `visitors.test.ts` |
+| 公設預約扣點、取消退點；開始前 N 小時內不能取消 | `facilities.test.ts` |
+| 兩人同時搶最後一格只能成功一個 | `facilities.test.ts` |
+| 每戶每週上限、點數不足、非開放時段 | `facilities.test.ts` |
+| 抽籤：截止前只登記不扣點，開獎後中籤扣點、未中通知；用公開種子可重算驗證 | `facilities.test.ts` |
+| 每月 1 日發點，重跑不重複，不累積到下個月 | `facilities.test.ts` |
+| 報修每次狀態變更推播報修人；待確認 7 天沒回應自動結案 | `repairs.test.ts` |
+| 預估費用超過門檻要委員核准才能派工 | `repairs.test.ts` |
+| 後台篩選；超過 7 天未結案標紅 | `repairs.test.ts` |
 
 ## 部署
 
@@ -95,6 +117,7 @@ npm run dev         # http://localhost:8787，含示範資料
    | `LINE_CHANNEL_ACCESS_TOKEN`、`LINE_CHANNEL_SECRET` | Messaging API channel |
    | `LINE_LOGIN_CHANNEL_IDS` | LIFF 所在 LINE Login channel ID（逗號分隔），用來驗證 ID Token |
    | `RESIDENT_LIFF_URL`、`GUARD_LIFF_URL`、`ADMIN_URL` | 例：`https://liff.line.me/<LIFF ID>` |
+   | `VISITOR_PASS_URL` | 訪客通行證頁的**一般網址**（不是 LIFF），例：`https://<你的網域>/visitor.html`，訪客不用登入 LINE 也能開 |
    | `RICH_MENU_RESIDENT`、`RICH_MENU_GUARD`、`RICH_MENU_MANAGER` | `scripts/setup-richmenus.ts` 印出的 ID |
    | `PICKUP_QR_SECRET` | 領件 QR 簽章密鑰，隨機 32 字元以上 |
    | `CRON_SECRET` | cron function 呼叫密鑰 |
@@ -128,6 +151,9 @@ npm run dev         # http://localhost:8787，含示範資料
 
 - **住戶綁定**：後台匯入戶別 CSV → 列印綁定通知單（QR＋社區代碼＋6 位驗證碼）→ 住戶掃 QR 填驗證碼 → 同戶有主要住戶就推給他「同意／拒絕」，沒有就推給總幹事 → 核准後切換住戶圖文選單並推歡迎訊息。
 - **包裹**：保全登記（拍照、類型、存放位置）→ cron 每 5 分鐘把同一戶的件合併成一則 Flex 推播（冷藏件登記當下就推）→ 住戶在 LIFF 出示 10 分鐘有效的領件 QR → 保全掃描、勾選、住戶在保全手機簽名。
+- **訪客**：住戶預約 → 產生一次性通行證連結，用 LINE 傳給訪客 → 訪客到櫃台出示 QR → 保全掃描登記入內並通知住戶。沒預約的訪客由保全登記，住戶在 LINE 按同意／拒絕（該戶沒人綁 LINE 時保全用對講機確認後代為同意）。離開時保全按「離開」；當天沒離開的隔天列在「交班事項」。
+- **公設**：每戶每月 1 日發點（預設 10 點，不累積）。一般公設先到先得；需審核的送總幹事核准（拒絕退點）；抽籤的時段在開始前 48 小時（可設定）以前只登記不扣點，到時由 cron 開獎，本月已中過的權重較低，種子由公設＋時段＋登記名單組成，事後可重算驗證。
+- **報修**：住戶或保全開單（可附 4 張照片）→ 總幹事派工給廠商並填預估費用（超過門檻先送委員核准）→ 處理中 → 待住戶確認 → 住戶按「已修好」並評分即結案；7 天沒回應自動結案。每一步都推播給報修人。
 - **一人多身分**：一個 LINE 帳號可以是保全、又是住戶、又是委員。身分分開存（`guards`、`memberships`），每個頁面只顯示該身分的資料；推播紀錄 `notification_log.membership_ids` 記下收件身分。圖文選單一次只能掛一組，優先順序：管理 → 保全 → 住戶。
 
 ## 與規劃書不同、或要注意的地方
@@ -137,4 +163,7 @@ npm run dev         # http://localhost:8787，含示範資料
 - 公告下架不需要排程：查詢時依 `expire_at` 過濾，時間到就自動隱藏。
 - 3 天催領只在台北時間早上 9 點那一輪 cron 執行，避免半夜推播。
 - 測試用的 PGlite 只有單一連線，「兩人同時領同一件」測的是交易內的狀態檢查；正式環境另有 `select … for update` 列鎖。
-- 圖文選單上的訪客、公設、報修、交班按鈕目前回覆「即將推出」，第二階段再接上功能。
+- 圖文選單已全部接上功能：住戶的訪客、公設、報修直接開住戶頁對應分頁；保全的訪客與交班事項都開櫃台的訪客畫面（交班事項就在訪客清單最上面）；管理的未結報修開後台報修分頁。圖片已重新產生（拿掉「即將推出」）。
+- 第二階段 migration 還**沒有**套用到任何 Supabase 專案。
+- 頁面上的時間一律以台灣時間顯示，不受手機時區設定影響。
+- 抽籤公設「中籤前不扣點」：登記時只檢查點數夠不夠，開獎中籤才扣；中籤時點數已不足則視為未中。

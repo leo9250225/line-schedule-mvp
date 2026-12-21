@@ -3,8 +3,9 @@ import { AppError, type Deps } from './deps.ts';
 import { loadCaller } from './auth.ts';
 import { scheduleActions } from './service.ts';
 import { communityActions } from './community.ts';
+import { community2Actions } from './community2.ts';
 
-const actions = { ...scheduleActions, ...communityActions };
+const actions = { ...scheduleActions, ...communityActions, ...community2Actions };
 
 export async function handleApi(deps: Deps, req: { action?: string; idToken?: string; [k: string]: unknown }): Promise<{ status: number; body: unknown }> {
   try {

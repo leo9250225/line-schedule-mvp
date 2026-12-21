@@ -30,13 +30,17 @@ function buildNav() {
   if (SITE && ROLE !== 'committee') t.push(['residents', '👥 住戶']);
   if (SITE) t.push(['notices', '📢 公告']);
   if (SITE && ROLE !== 'committee') t.push(['parcels', '📦 包裹']);
+  const on = (m) => SITE && SITE.modules.includes(m);
+  if (on('visitors') && ROLE !== 'committee') t.push(['visitors', '🚪 訪客']);
+  if (on('facilities')) t.push(['facilities', '🏊 公設']);
+  if (on('repairs')) t.push(['repairs', '🔧 報修']);
   if (ROLE === 'admin') t.push(['sites', '🏢 案場與帳號'], ['guards', '🛡️ 保全'], ['leaves', '🌴 劃休'], ['shifts', '📅 班表']);
   $('#nav').innerHTML = t.map(([k, v], i) => `<button data-tab="${k}" class="${i ? '' : 'on'}">${v}</button>`).join('');
   return t[0] && t[0][0];
 }
 
 function show(tab) {
-  const fn = { residents, notices, parcels, sites, guards, leaves, shifts }[tab];
+  const fn = { residents, notices, parcels, visitors, facilities, repairs, sites, guards, leaves, shifts }[tab];
   if (fn) fn().catch((e) => toast(e.message, true));
 }
 
@@ -165,6 +169,160 @@ async function parcels() {
   $$('[data-f]').forEach((b) => b.onclick = () => { parcelFilter = b.dataset.f; parcels(); });
 }
 
+// ================= 訪客 =================
+const APPROVAL = { waiting: '待住戶確認', approved: '已同意', rejected: '已拒絕' };
+const SOURCE = { pre_registered: '住戶預約', walk_in: '臨時登記' };
+async function visitors() {
+  const list = await api('visitor_admin_list', { site_id: SITE.id });
+  $('#main').innerHTML = `<div class="card"><h2>訪客紀錄（近 500 筆）</h2>
+    <p class="muted">訪客姓名、車號保留 1 年後自動清除。</p>
+    <table><tr><th>戶號</th><th>訪客</th><th>來源</th><th>入內</th><th>離開</th><th>經手</th></tr>
+    ${list.map((v) => `<tr><td>${esc(v.unit_text)}</td>
+      <td>${v.pii_purged_at ? '<span class="muted">（已清除）</span>' : esc(v.visitor_name)} ${v.headcount} 人<div class="muted">${esc(v.plate_no || '')}</div></td>
+      <td>${SOURCE[v.source] || v.source}${v.approval !== 'approved' ? ` <span class="tag">${APPROVAL[v.approval]}</span>` : ''}<div class="muted">${v.expected_at ? '預計 ' + fmtTime(v.expected_at) : ''}</div></td>
+      <td>${fmtTime(v.checked_in_at) || '—'}</td><td>${fmtTime(v.checked_out_at) || (v.checked_in_at ? '<span class="tag urgent">未離開</span>' : '—')}</td>
+      <td>${esc(v.guard_name || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">沒有資料</td></tr>'}
+    </table></div>`;
+}
+
+// ================= 公設 =================
+const WD = ['日', '一', '二', '三', '四', '五', '六'];
+const BSTATUS = { booked: '已預約', requested: '待審核／抽籤中', cancelled: '已取消', rejected: '未核准', lost: '未中籤' };
+let editFacility = null;
+async function facilities() {
+  const mgr = ROLE !== 'committee';
+  const today = new Date().toLocaleDateString('sv', { timeZone: TZ });
+  const to = new Date(Date.now() + 30 * 86400000).toLocaleDateString('sv', { timeZone: TZ });
+  const [{ facilities: list, settings }, books] = await Promise.all([
+    api('facility_list', { site_id: SITE.id }), api('facility_admin_bookings', { site_id: SITE.id, from: today, to }),
+  ]);
+  const f = editFacility || { name: '', open_rules: [1, 2, 3, 4, 5, 6, 0].map((weekday) => ({ weekday, start: '09:00', end: '21:00' })), slot_minutes: 60, capacity: 1, needs_approval: false,
+    cost_points: 1, book_ahead_days: 14, weekly_limit_per_unit: '', cancel_before_hours: 2, lottery: false, lottery_draw_hours: 48, active: true };
+  const rule = (r) => `<div class="row rule"><select class="r_wd" style="width:auto">${WD.map((w, i) => `<option value="${i}" ${i === r.weekday ? 'selected' : ''}>週${w}</option>`).join('')}</select>
+    <input type="time" class="r_s" value="${r.start}" style="width:auto"> – <input type="time" class="r_e" value="${r.end}" style="width:auto"><button class="btn danger sm r_rm" type="button">✕</button></div>`;
+  $('#main').innerHTML = `
+    ${mgr ? `<div class="card"><h2>${f.id ? '編輯公設：' + esc(f.name) : '新增公設'}</h2>
+      <label>名稱</label><input id="f_name" value="${esc(f.name)}" placeholder="例：健身房、KTV、烤肉區">
+      <label>開放時段</label><div id="f_rules">${f.open_rules.map(rule).join('')}</div><button class="btn sub sm" id="f_add" type="button">＋ 加一段</button>
+      <div class="row">
+        <div class="grow"><label>每格（分鐘）</label><input type="number" id="f_slot" value="${f.slot_minutes}"></div>
+        <div class="grow"><label>每格容量（戶）</label><input type="number" id="f_cap" value="${f.capacity}"></div>
+        <div class="grow"><label>每次扣點</label><input type="number" id="f_pts" value="${f.cost_points}"></div></div>
+      <div class="row">
+        <div class="grow"><label>可提前幾天訂</label><input type="number" id="f_ahead" value="${f.book_ahead_days}"></div>
+        <div class="grow"><label>每戶每週上限（空白＝不限）</label><input type="number" id="f_week" value="${f.weekly_limit_per_unit ?? ''}"></div>
+        <div class="grow"><label>開始前幾小時不能取消</label><input type="number" id="f_cancel" value="${f.cancel_before_hours}"></div></div>
+      <label class="row" style="color:#111"><input type="checkbox" id="f_appr" ${f.needs_approval ? 'checked' : ''}> 需總幹事審核</label>
+      <label class="row" style="color:#111"><input type="checkbox" id="f_lot" ${f.lottery ? 'checked' : ''}> 熱門時段抽籤（開始前 <input type="number" id="f_draw" value="${f.lottery_draw_hours}" style="width:70px"> 小時開獎，本月中過的權重較低）</label>
+      <label class="row" style="color:#111"><input type="checkbox" id="f_act" ${f.active ? 'checked' : ''}> 開放預約</label>
+      <div class="row"><button class="btn grow" id="f_go">儲存</button>${f.id ? '<button class="btn sub" id="f_new">取消編輯</button>' : ''}</div></div>` : ''}
+    <div class="card"><h2>公設</h2><table><tr><th>名稱</th><th>規則</th><th></th></tr>
+      ${list.map((x) => `<tr><td>${esc(x.name)}${x.active ? '' : ' <span class="tag">停用</span>'}</td>
+        <td class="muted">${x.slot_minutes} 分鐘／格・容量 ${x.capacity}・${x.cost_points} 點${x.needs_approval ? '・需審核' : ''}${x.lottery ? '・抽籤' : ''}</td>
+        <td>${mgr ? `<button class="btn sub sm" data-edit="${x.id}">編輯</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">尚未建立公設</td></tr>'}
+    </table></div>
+    <div class="card"><h2>未來 30 天預約</h2><table><tr><th>時段</th><th>公設</th><th>戶號</th><th>狀態</th><th></th></tr>
+      ${books.filter((x) => x.status !== 'cancelled').map((x) => `<tr><td>${fmtTime(x.slot_start)}</td><td>${esc(x.facility_name)}</td>
+        <td>${esc(x.building || '')} ${esc(x.unit_no)}<div class="muted">${esc(x.display_name)}</div></td>
+        <td>${BSTATUS[x.status] || x.status}${x.points ? `<div class="muted">${x.points} 點</div>` : ''}</td>
+        <td>${mgr && x.status === 'requested' && !x.lottery ? `<button class="btn sm" data-bok="${x.id}">核准</button><button class="btn danger sm" data-bno="${x.id}">拒絕</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">沒有預約</td></tr>'}
+    </table></div>
+    ${settings ? `<div class="card"><h2>社區設定</h2><div class="row">
+      <div class="grow"><label>每戶每月公設點數</label><input type="number" id="st_pts" value="${settings.facility_monthly_points}"></div>
+      <div class="grow"><label>報修超過多少元需委員核准</label><input type="number" id="st_thr" value="${settings.repair_committee_threshold}"></div></div>
+      <button class="btn sub" id="st_go">儲存設定</button></div>` : ''}`;
+  $$('[data-bok],[data-bno]').forEach((b) => b.onclick = () => run(b, async () => { await api('facility_decide', { id: b.dataset.bok || b.dataset.bno, approve: !!b.dataset.bok }); facilities(); }));
+  if (!mgr) return;
+  const bindRm = () => $$('.r_rm').forEach((b) => b.onclick = () => b.closest('.rule').remove());
+  bindRm();
+  $('#f_add').onclick = () => { $('#f_rules').insertAdjacentHTML('beforeend', rule({ weekday: 6, start: '09:00', end: '21:00' })); bindRm(); };
+  $$('[data-edit]').forEach((b) => b.onclick = () => { editFacility = list.find((x) => x.id === b.dataset.edit); facilities(); scrollTo(0, 0); });
+  if ($('#f_new')) $('#f_new').onclick = () => { editFacility = null; facilities(); };
+  $('#f_go').onclick = (e) => run(e.target, async () => {
+    const num = (id) => $(id).value === '' ? null : Number($(id).value);
+    await api('facility_save', {
+      site_id: SITE.id, id: f.id, name: $('#f_name').value,
+      open_rules: $$('.rule').map((r) => ({ weekday: Number($('.r_wd', r).value), start: $('.r_s', r).value, end: $('.r_e', r).value })),
+      slot_minutes: num('#f_slot'), capacity: num('#f_cap'), cost_points: num('#f_pts'), book_ahead_days: num('#f_ahead'), weekly_limit_per_unit: num('#f_week'),
+      cancel_before_hours: num('#f_cancel'), needs_approval: $('#f_appr').checked, lottery: $('#f_lot').checked, lottery_draw_hours: num('#f_draw'), active: $('#f_act').checked,
+    });
+    toast('已儲存'); editFacility = null; facilities();
+  });
+  if ($('#st_go')) $('#st_go').onclick = (e) => run(e.target, async () => {
+    await api('site_facility_settings', { site_id: SITE.id, facility_monthly_points: Number($('#st_pts').value), repair_committee_threshold: Number($('#st_thr').value) });
+    toast('已儲存');
+  });
+}
+
+// ================= 報修 =================
+const RCAT = { plumbing_electric: '水電', elevator: '電梯', access: '門禁', cleaning: '清潔', other: '其他' };
+const RST = { received: '已受理', assigned: '已派工', in_progress: '處理中', await_confirm: '待住戶確認', closed: '結案', rejected: '不受理' };
+const MOVES = { received: ['rejected'], assigned: ['in_progress', 'rejected'], in_progress: ['await_confirm', 'assigned'], await_confirm: ['in_progress', 'closed'] };
+let repairFilter = { status: 'open', category: '' };
+async function repairs(openId) {
+  const mgr = ROLE !== 'committee';
+  const [list, vendors] = await Promise.all([api('repair_list', { site_id: SITE.id, ...repairFilter }), api('vendor_list', { site_id: SITE.id })]);
+  const F = { open: '未結案', received: '已受理', assigned: '已派工', in_progress: '處理中', await_confirm: '待確認', closed: '結案', '': '全部' };
+  $('#main').innerHTML = `<div class="card">
+      <div class="row">${Object.entries(F).map(([k, v]) => `<button class="btn ${k === repairFilter.status ? '' : 'sub'} sm" data-rf="${k}">${v}</button>`).join('')}
+        <select id="rf_cat" style="width:auto"><option value="">全部類別</option>${Object.entries(RCAT).map(([k, v]) => `<option value="${k}" ${k === repairFilter.category ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      <table style="margin-top:10px"><tr><th>報修</th><th>類別</th><th>狀態</th><th>廠商／費用</th><th>天數</th></tr>
+      ${list.map((r) => `<tr class="click${r.overdue ? ' overdue' : ''}" data-open="${r.id}"><td><b>${esc(r.location)}</b><div class="muted">${esc(r.unit_text)}・${fmtTime(r.created_at)}</div></td>
+        <td>${RCAT[r.category]}</td><td>${RST[r.status]}${r.waiting_committee ? ' <span class="tag urgent">待委員核准</span>' : ''}${r.rating ? `<div>${'★'.repeat(r.rating)}</div>` : ''}</td>
+        <td>${esc(r.vendor_name || '')}${r.estimated_cost != null ? `<div class="muted">${r.estimated_cost} 元</div>` : ''}</td>
+        <td>${r.overdue ? `<span class="tag urgent">${r.days} 天</span>` : r.days + ' 天'}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">沒有資料</td></tr>'}
+      </table></div>
+    <div id="rdetail"></div>
+    <div class="card"><h2>廠商名冊</h2><table><tr><th>名稱</th><th>類別</th><th>電話</th><th></th></tr>
+      ${vendors.map((v) => `<tr><td>${esc(v.name)}${v.active ? '' : ' <span class="tag">停用</span>'}</td><td>${esc(v.category || '')}</td><td>${esc(v.phone || '')}</td>
+        <td>${mgr ? `<button class="btn sub sm" data-vtog="${v.id}">${v.active ? '停用' : '啟用'}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">尚無廠商</td></tr>'}
+      </table>
+      ${mgr ? `<div class="row" style="margin-top:8px"><input id="v_name" placeholder="廠商名稱" class="grow"><input id="v_cat" placeholder="類別（水電…）" class="grow"><input id="v_phone" placeholder="電話" class="grow"><button class="btn" id="v_go">新增</button></div>` : ''}</div>`;
+  $$('[data-rf]').forEach((b) => b.onclick = () => { repairFilter.status = b.dataset.rf; repairs(); });
+  $('#rf_cat').onchange = () => { repairFilter.category = $('#rf_cat').value; repairs(); };
+  $$('[data-open]').forEach((tr) => tr.onclick = () => repairDetail(tr.dataset.open, vendors));
+  if (mgr) {
+    $$('[data-vtog]').forEach((b) => b.onclick = () => run(b, async () => {
+      const v = vendors.find((x) => x.id === b.dataset.vtog);
+      await api('vendor_save', { site_id: SITE.id, ...v, active: !v.active }); repairs();
+    }));
+    $('#v_go').onclick = (e) => run(e.target, async () => { await api('vendor_save', { site_id: SITE.id, name: $('#v_name').value, category: $('#v_cat').value, phone: $('#v_phone').value }); repairs(); });
+  }
+  if (openId) repairDetail(openId, vendors);
+}
+
+async function repairDetail(id, vendors) {
+  const t = await api('repair_get', { id });
+  const mgr = ROLE !== 'committee';
+  const waitingCommittee = t.needs_committee && !t.committee_approved_by && t.status === 'received';
+  const moveLabel = { rejected: '不受理', in_progress: '開始處理', await_confirm: '完工，請住戶確認', assigned: '退回已派工', closed: '直接結案' };
+  $('#rdetail').innerHTML = `<div class="card"><h2>${esc(t.location)}</h2>
+    <div><span class="tag">${RCAT[t.category]}</span><span class="tag">${RST[t.status]}</span> ${esc(t.unit_text)}</div>
+    <p style="white-space:pre-wrap">${esc(t.description)}</p>
+    <div class="row">${t.photos.map((p) => `<a href="${esc(p)}" target="_blank"><img class="thumb" src="${esc(p)}" alt="照片"></a>`).join('')}</div>
+    ${t.vendor ? `<p>廠商：${esc(t.vendor.name)} ${esc(t.vendor.phone || '')}${t.estimated_cost != null ? `｜預估 ${t.estimated_cost} 元` : ''}</p>` : ''}
+    ${waitingCommittee ? `<p><span class="tag urgent">超過 ${t.threshold} 元，待委員核准</span></p>` : ''}
+    ${ROLE === 'committee' && waitingCommittee ? `<div class="row"><button class="btn grow" data-cm="1">核准</button><button class="btn danger grow" data-cm="0">不核准</button></div>` : ''}
+    ${mgr && ['received', 'assigned'].includes(t.status) ? `<h3>派工</h3><div class="row">
+      <select id="a_v" class="grow"><option value="">選擇廠商</option>${vendors.filter((v) => v.active).map((v) => `<option value="${v.id}" ${v.id === t.vendor_id ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>
+      <input type="number" id="a_cost" placeholder="預估費用（元）" value="${t.estimated_cost ?? ''}" class="grow"><button class="btn" id="a_go">派工</button></div>
+      <p class="muted">超過 ${t.threshold} 元會先送管委會核准。</p>` : ''}
+    ${mgr && MOVES[t.status] ? `<h3>更新狀態</h3><input id="m_msg" placeholder="給報修人的說明（選填）"><div class="row" style="margin-top:6px">
+      ${MOVES[t.status].map((s) => `<button class="btn ${s === 'rejected' ? 'danger' : 'sub'} sm" data-mv="${s}">${s === 'in_progress' && t.status === 'await_confirm' ? '退回處理中' : moveLabel[s]}</button>`).join('')}</div>` : ''}
+    <h3>處理紀錄</h3><div class="list">${t.events.map((e) => `<div class="item"><span class="muted">${fmtTime(e.created_at)}</span> ${e.status ? `<span class="tag">${RST[e.status]}</span>` : ''} ${esc(e.message || '')}</div>`).join('')}</div>
+    <div class="row" style="margin-top:6px"><input id="c_msg" placeholder="留言" class="grow"><button class="btn sub" id="c_go">送出</button></div></div>`;
+  $('#rdetail').scrollIntoView();
+  const again = () => repairs(id);
+  $$('[data-cm]').forEach((b) => b.onclick = () => run(b, async () => { await api('repair_committee_decide', { id, approve: b.dataset.cm === '1' }); again(); }));
+  if ($('#a_go')) $('#a_go').onclick = (e) => run(e.target, async () => {
+    if (!$('#a_v').value) throw new Error('請選擇廠商');
+    const r = await api('repair_assign', { id, vendor_id: $('#a_v').value, estimated_cost: $('#a_cost').value });
+    toast(r.waiting_committee ? '已送管委會核准' : '已派工'); again();
+  });
+  $$('[data-mv]').forEach((b) => b.onclick = () => run(b, async () => { await api('repair_move', { id, to: b.dataset.mv, message: $('#m_msg').value }); again(); }));
+  $('#c_go').onclick = (e) => run(e.target, async () => { await api('repair_comment', { id, message: $('#c_msg').value }); again(); });
+}
+
 // ================= 公司主管：案場、帳號、保全、劃休、班表 =================
 async function sites() {
   const list = await api('site_list');
@@ -172,8 +330,8 @@ async function sites() {
     <div class="card"><h2>新增案場（社區）</h2><div class="row"><input id="s_name" placeholder="名稱" class="grow"><input id="s_addr" placeholder="地址" class="grow"><button class="btn" id="s_go">新增</button></div></div>
     <div class="card"><h2>案場</h2><table><tr><th>名稱</th><th>社區代碼</th><th>啟用模組</th></tr>
       ${list.map((s) => `<tr><td>${esc(s.name)}</td><td><code>${esc(s.code || '')}</code></td>
-        <td>${['schedule', 'residents', 'notices', 'parcels'].map((m) => `<label class="row" style="display:inline-flex;margin:0 8px 0 0;color:#111"><input type="checkbox" data-mod="${s.id}" value="${m}" ${s.modules.includes(m) ? 'checked' : ''}> ${MODULE_LABEL[m]}</label>`).join('')}</td></tr>`).join('')}
-    </table><p class="muted">訪客、公設、報修、管理費、投票在後續階段開放。</p></div>
+        <td>${['schedule', 'residents', 'notices', 'parcels', 'visitors', 'facilities', 'repairs'].map((m) => `<label class="row" style="display:inline-flex;margin:0 8px 0 0;color:#111"><input type="checkbox" data-mod="${s.id}" value="${m}" ${s.modules.includes(m) ? 'checked' : ''}> ${MODULE_LABEL[m]}</label>`).join('')}</td></tr>`).join('')}
+    </table><p class="muted">管理費、投票在後續階段開放。</p></div>
     ${SITE ? `<div class="card"><h2>${esc(SITE.name)}：建立總幹事／委員帳號</h2>
       <div class="row"><input id="i_name" placeholder="姓名" class="grow"><select id="i_role" style="width:auto"><option value="manager">總幹事</option><option value="committee">管委會委員</option></select><button class="btn" id="i_go">產生邀請碼</button></div>
       <div id="i_out"></div></div>` : ''}`;

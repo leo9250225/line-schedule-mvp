@@ -5,6 +5,7 @@ import { groupParcelsForNotify, PARCEL_REMIND_DAYS } from './community-logic.ts'
 import { pushNotice } from './community.ts';
 import { sendMessages, unitRecipients } from './notify.ts';
 import { parcelFlex, unitLabel } from './community-logic.ts';
+import { autoCloseRepairs, drawLotteries, grantMonthlyPoints, purgeVisitorPii } from './community2.ts';
 
 /** 包裹合併推播：同一戶尚未通知的件，最早一件滿 5 分鐘就整戶推一則 */
 export async function notifyParcels(deps: Deps): Promise<number> {
@@ -71,6 +72,12 @@ export async function runCommunityCron(deps: Deps) {
   result.parcel_pushes = await notifyParcels(deps);
   result.notice_pushes = await pushScheduledNotices(deps);
   // 公告下架不需要排程：查詢時就依 expire_at 過濾，時間到自動隱藏
-  if (hour === 9) result.parcel_reminders = await remindParcels(deps);
+  result.lottery_draws = await drawLotteries(deps);
+  result.points_granted = await grantMonthlyPoints(deps); // 每月 1 日發點；重跑不會重複
+  if (hour === 9) {
+    result.parcel_reminders = await remindParcels(deps);
+    result.repairs_auto_closed = await autoCloseRepairs(deps);
+  }
+  if (hour === 3) result.visitors_purged = await purgeVisitorPii(deps);
   return result;
 }
