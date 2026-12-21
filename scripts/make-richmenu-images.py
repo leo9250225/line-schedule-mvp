@@ -24,7 +24,7 @@ def tile_boxes(w, h):
 
 def extract_icon(tile: Image.Image):
     a = np.asarray(tile).astype(int)
-    inset = 40  # 避開格子邊框與圓角
+    inset = 60  # 避開格子邊框、圓角與陰影
     inner = a[inset:-inset, inset:-inset]
     bg = np.median(inner.reshape(-1, 3), axis=0)
     dist = np.sqrt(((inner - bg) ** 2).sum(axis=2))

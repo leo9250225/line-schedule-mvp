@@ -5,7 +5,7 @@
     "buttons": [
       ["📢 公告", "uri", "{RESIDENT_LIFF_URL}?page=notices"],
       ["📦 我的包裹", "uri", "{RESIDENT_LIFF_URL}?page=parcels"],
-      ["🔍 查包裹", "message", "包裹"],
+      ["💰 管理費", "uri", "{RESIDENT_LIFF_URL}?page=fees"],
       ["👥 訪客預約", "uri", "{RESIDENT_LIFF_URL}?page=visitors"],
       ["🏊 公設預約", "uri", "{RESIDENT_LIFF_URL}?page=facilities"],
       ["🔧 報修", "uri", "{RESIDENT_LIFF_URL}?page=repairs"]
