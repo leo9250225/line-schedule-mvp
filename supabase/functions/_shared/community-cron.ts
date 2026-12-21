@@ -8,6 +8,7 @@ import { parcelFlex, unitLabel } from './community-logic.ts';
 import { autoCloseRepairs, drawLotteries, grantMonthlyPoints, purgeVisitorPii } from './community2.ts';
 import { residentUrl } from './channels.ts';
 import { checkQuotas } from './platform.ts';
+import { generateMonthlyBills, remindFees } from './community3.ts';
 
 /** 包裹合併推播：同一戶尚未通知的件，最早一件滿 5 分鐘就整戶推一則 */
 export async function notifyParcels(deps: Deps): Promise<number> {
@@ -76,11 +77,13 @@ export async function runCommunityCron(deps: Deps) {
   // 公告下架不需要排程：查詢時就依 expire_at 過濾，時間到自動隱藏
   result.lottery_draws = await drawLotteries(deps);
   result.points_granted = await grantMonthlyPoints(deps); // 每月 1 日發點；重跑不會重複
+  result.bills_created = await generateMonthlyBills(deps); // 每月 1 日開管理費帳單（不推播）；重跑不會重複
   if (hour === 9) {
     result.parcel_reminders = await remindParcels(deps);
     result.repairs_auto_closed = await autoCloseRepairs(deps);
     result.quota_checked = await checkQuotas(deps); // 每個官方帳號一天查一次當月則數，到 80% 提醒
   }
+  if (hour === 10) result.fee_reminders = await remindFees(deps); // 到期前 3 天、逾期 7 天
   if (hour === 3) result.visitors_purged = await purgeVisitorPii(deps);
   return result;
 }

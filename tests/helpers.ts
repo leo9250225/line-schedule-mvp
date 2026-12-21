@@ -183,3 +183,8 @@ export async function bindResident(t: Awaited<ReturnType<typeof createDeps>>, s:
 export async function enableStage2(t: Awaited<ReturnType<typeof createDeps>>, siteId: string) {
   await t.call('U_admin', 'site_update_modules', { site_id: siteId, modules: ['schedule', 'residents', 'notices', 'parcels', 'visitors', 'facilities', 'repairs'] });
 }
+
+/** 開啟第三階段模組（管理費、投票） */
+export async function enableStage3(t: Awaited<ReturnType<typeof createDeps>>, siteId: string) {
+  await t.call('U_admin', 'site_update_modules', { site_id: siteId, modules: ['schedule', 'residents', 'notices', 'parcels', 'visitors', 'facilities', 'repairs', 'fees', 'votes'] });
+}

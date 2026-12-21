@@ -5,7 +5,7 @@
 import { createServer } from 'node:http';
 import { readFileSync, existsSync } from 'node:fs';
 import { join, extname, normalize } from 'node:path';
-import { createDeps, bindResident, seedSite, enableStage2 } from './helpers.ts';
+import { createDeps, bindResident, seedSite, enableStage2, enableStage3 } from './helpers.ts';
 import { handleApi } from '../supabase/functions/_shared/router.ts';
 import { runCommunityCron } from '../supabase/functions/_shared/community-cron.ts';
 import { handleWebhookEvents, handleWebhookRequest } from '../supabase/functions/_shared/webhook.ts';
@@ -56,6 +56,23 @@ if (process.argv.includes('--seed')) {
   const inv = await t.call('U_admin', 'staff_invite_create', { site_id: s.site.id, role: 'committee', display_name: '陳主委' });
   await t.call('U_cm', 'staff_invite_accept', { code: inv.code });
   await t.call('U_r1', 'repair_create', { site_id: s.site.id, unit_id: s.unit['1F-1'].id, location: '1F-1 浴室', category: 'plumbing_electric', description: '洗手台漏水' });
+  // 第三階段示範資料：管理費（規則、本月與上月帳單、幾筆收款與支出、一筆住戶上傳）、投票
+  await enableStage3(t, s.site.id);
+  await t.call('U_mgr', 'unit_import_csv', { site_id: s.site.id, csv: '棟別,樓層,戶號,坪數,車位,虛擬帳號\nA,1F-1,1F-1,32.5,1,95012000011\nA,1F-2,1F-2,28,0,95012000012\nA,2F-1,2F-1,32.5,1,95012000021\nA,2F-2,2F-2,28,0,95012000022\nA,3F-1,3F-1,40,2,95012000031' });
+  await t.call('U_mgr', 'fee_rule_save', { site_id: s.site.id, method: 'per_ping', unit_price: 60, parking_fee: 500, due_day: 15, payment_info: '台灣銀行（004）帳號 123-456-789012\n戶名：幸福社區管理委員會\n或到管理中心繳現金' });
+  const thisMonth = new Date().toLocaleDateString('sv', { timeZone: 'Asia/Taipei' }).slice(0, 7);
+  const prev = new Date(`${thisMonth}-01T00:00:00Z`); prev.setUTCMonth(prev.getUTCMonth() - 1);
+  const lastMonth = prev.toISOString().slice(0, 7);
+  await t.call('U_mgr', 'fee_generate', { site_id: s.site.id, period: lastMonth });
+  await t.call('U_mgr', 'fee_generate', { site_id: s.site.id, period: thisMonth });
+  const lastBills = (await t.call('U_mgr', 'fee_bill_list', { site_id: s.site.id, period: lastMonth })).bills;
+  for (const b of lastBills.filter((x: any) => !/3F-1|2F-2/.test(x.unit_text))) {
+    await t.call('U_mgr', 'fee_payment_record', { bill_id: b.id, amount: b.amount, method: 'transfer', paid_on: `${lastMonth}-10` });
+  }
+  await t.call('U_mgr', 'fee_expense_add', { site_id: s.site.id, spent_on: `${lastMonth}-20`, category: '清潔', amount: 8000, note: '每月清潔' });
+  const myBill = (await t.call('U_r2', 'fee_my', { unit_id: s.unit['2F-1'].id })).bills[0];
+  await t.call('U_r2', 'fee_proof_upload', { bill_id: myBill.id, amount: myBill.remaining, memo: '末五碼 54321' });
+  await t.call('U_cm', 'vote_create', { site_id: s.site.id, title: '中庭加裝遮雨棚', description: '估價 12 萬元，由公共基金支出。', options: ['贊成', '反對', '沒意見'], closes_at: new Date(Date.now() + 7 * 86400e3).toISOString() });
   console.log(`示範社區代碼 ${s.site.code}；3F-1 驗證碼 ${s.unit['3F-1'].bind_code}`);
   console.log(`系統商   ${base}/admin.html?dev=U_pf`);
   console.log(`管委會   ${base}/admin.html?dev=U_cm`);

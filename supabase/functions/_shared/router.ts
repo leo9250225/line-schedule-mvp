@@ -5,9 +5,10 @@ import { scheduleActions } from './service.ts';
 import { communityActions } from './community.ts';
 import { community2Actions } from './community2.ts';
 import { platformActions } from './platform.ts';
+import { community3Actions } from './community3.ts';
 import { channelByLiff } from './channels.ts';
 
-const actions = { ...scheduleActions, ...communityActions, ...community2Actions, ...platformActions };
+const actions = { ...scheduleActions, ...communityActions, ...community2Actions, ...community3Actions, ...platformActions };
 
 export async function handleApi(deps: Deps, req: { action?: string; idToken?: string; [k: string]: unknown }): Promise<{ status: number; body: unknown }> {
   try {

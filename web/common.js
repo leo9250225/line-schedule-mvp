@@ -135,3 +135,27 @@ async function renderSetupCheck() {
     <p>${esc(r.channel_name || '')}</p>
     <p class="muted">${r.ok ? '回到後台開通精靈，按「重新整理」即可看到結果。' : esc(r.checks.provider.reason)}</p></div>`;
 }
+
+/** 投票結果長條（住戶頁、後台共用） */
+function voteBars(v) {
+  return `<div style="margin-top:8px">${v.results.map((r) => `<div style="margin:6px 0">
+    <div class="row"><span class="grow">${esc(r.label)}</span><span class="muted">${v.weight_by === 'area' ? `${r.area} 坪` : `${r.units} 戶`}・${r.pct}%</span></div>
+    <div style="background:#eee;border-radius:4px;height:8px"><div style="background:#06c755;width:${r.pct}%;height:8px;border-radius:4px"></div></div></div>`).join('')}
+    <p class="muted">投票 ${v.voted_units} / ${v.total_units} 戶${v.weight_by === 'area' ? `（${v.voted_area} / ${v.total_area} 坪）` : ''}</p></div>`;
+}
+
+/** 下載文字檔（匯出 CSV 給 Excel） */
+function downloadText(filename, text, type = 'text/csv;charset=utf-8') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/** 讀銀行 CSV：先當 UTF-8，有亂碼就改用 Big5（台灣銀行網銀常見） */
+async function readCsvFile(file) {
+  const buf = await file.arrayBuffer();
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+  catch { return new TextDecoder('big5').decode(buf); }
+}

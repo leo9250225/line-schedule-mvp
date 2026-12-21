@@ -14,6 +14,8 @@
   <button data-tab="visitors" data-mod="visitors">🚪 訪客</button>
   <button data-tab="facilities" data-mod="facilities">🏊 公設</button>
   <button data-tab="repairs" data-mod="repairs">🔧 報修</button>
+  <button data-tab="fees" data-mod="fees">💰 管理費</button>
+  <button data-tab="votes" data-mod="votes">🗳️ 投票</button>
   <button data-tab="bind">➕ 綁定</button>
 </nav>
 <main id="main"><div class="card center muted">載入中…</div></main>
@@ -53,8 +55,9 @@ function show(tab) {
   if (UNIT && $(`#nav button[data-tab="${tab}"]`)?.classList.contains('hidden')) tab = 'notices';
   currentTab = tab;
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  $('#nav button.on')?.scrollIntoView({ inline: 'center', block: 'nearest' }); // 手機上分頁多，捲到看得到目前這一頁
   if (tab === 'bind' || ME.state !== 'active') return renderBind();
-  const fn = { parcels: renderParcels, visitors: renderVisitors, facilities: renderFacilities, repairs: renderRepairs }[tab] || renderNotices;
+  const fn = { parcels: renderParcels, visitors: renderVisitors, facilities: renderFacilities, repairs: renderRepairs, fees: renderFees, votes: renderVotes }[tab] || renderNotices;
   return Promise.resolve(fn()).catch((e) => toast(e.message, true));
 }
 
@@ -314,6 +317,71 @@ async function renderRepair(id) {
   $('#c_no').onclick = (e) => run(e.target, async () => { await api('repair_confirm', { id, fixed: false, message: $('#c_msg').value }); toast('已通知管理中心'); renderRepair(id); });
 }
 
+// ---------- 管理費 ----------
+const BST = { unpaid: '未繳', partial: '部分繳', paid: '已繳', waived: '免繳' };
+const PST = { pending: '待確認', matched: '已入帳', rejected: '退回' };
+const PMETHOD = { transfer: '轉帳', cash: '現金', cvs: '超商', other: '其他' };
+
+async function renderFees() {
+  const f = await api('fee_my', { unit_id: UNIT.unit_id });
+  const open = f.bills.filter((b) => b.status === 'unpaid' || b.status === 'partial');
+  const owed = open.reduce((s, b) => s + b.remaining, 0);
+  $('#main').innerHTML = `
+    <div class="card center">
+      <div class="muted">${esc(UNIT.unit_text)} 未繳管理費</div>
+      <div class="big">${owed.toLocaleString()} 元</div>
+      ${open.some((b) => b.overdue) ? '<span class="tag urgent">有逾期帳單</span>' : owed ? '' : '<p class="muted">都繳清了，謝謝您 👍</p>'}
+    </div>
+    <div class="card"><h2>繳費方式</h2>
+      ${f.virtual_account ? `<p>本戶專屬虛擬帳號：<b style="font-size:18px">${esc(f.virtual_account)}</b><br><span class="muted">轉到這個帳號，系統會自動入帳</span></p>` : ''}
+      <p style="white-space:pre-wrap">${esc(f.payment_info || '請洽管理中心')}</p>
+      ${f.virtual_account ? '' : '<p class="muted">轉帳後請在下方帳單按「我已轉帳」上傳截圖，管理中心確認後入帳。</p>'}</div>
+    <div class="card list"><h2>帳單</h2>${f.bills.map((b) => `<div class="item">
+      <div class="row"><b class="grow">${b.period}</b><span class="tag ${b.status === 'paid' ? 'green' : b.overdue ? 'urgent' : b.status === 'partial' ? 'outage' : ''}">${b.overdue ? '逾期' : BST[b.status]}</span></div>
+      <div class="muted">應繳 ${b.amount.toLocaleString()} 元${b.paid_amount ? `・已繳 ${b.paid_amount.toLocaleString()} 元` : ''}・${b.due_date} 到期</div>
+      ${b.status === 'unpaid' || b.status === 'partial' ? `<button class="btn sub sm" data-pay="${b.id}" data-amt="${b.remaining}">我已轉帳，上傳證明</button><div id="pay_${b.id}"></div>` : ''}
+    </div>`).join('') || '<p class="muted">還沒有帳單</p>'}</div>
+    ${f.payments.length ? `<div class="card list"><h2>繳費紀錄</h2>${f.payments.map((p) => `<div class="item row"><div class="grow">
+      <b>${p.amount.toLocaleString()} 元</b> <span class="muted">${p.paid_on}・${PMETHOD[p.method] || ''}${p.bill_period ? `・${p.bill_period}` : ''}</span></div>
+      <span class="tag ${p.status === 'matched' ? 'green' : p.status === 'rejected' ? 'urgent' : 'outage'}">${PST[p.status] || p.status}</span></div>`).join('')}</div>` : ''}`;
+  $$('[data-pay]').forEach((b) => b.onclick = () => {
+    const box = $(`#pay_${b.dataset.pay}`);
+    b.classList.add('hidden');
+    box.innerHTML = `<div class="row"><div class="grow"><label>金額</label><input id="pa_${b.dataset.pay}" type="number" value="${b.dataset.amt}"></div>
+      <div class="grow"><label>轉帳日期</label><input id="pd_${b.dataset.pay}" type="date" value="${new Date().toLocaleDateString('sv', { timeZone: TZ })}"></div></div>
+      <label>轉帳截圖</label><input type="file" id="pf_${b.dataset.pay}" accept="image/*">
+      <label>轉出帳號末 5 碼或說明</label><input id="pm_${b.dataset.pay}" maxlength="100">
+      <button class="btn block" id="pg_${b.dataset.pay}">送出</button>`;
+    $(`#pg_${b.dataset.pay}`).onclick = (e) => run(e.target, async () => {
+      const file = $(`#pf_${b.dataset.pay}`).files[0];
+      await api('fee_proof_upload', {
+        bill_id: b.dataset.pay, amount: Number($(`#pa_${b.dataset.pay}`).value), paid_on: $(`#pd_${b.dataset.pay}`).value,
+        memo: $(`#pm_${b.dataset.pay}`).value, image: file ? await fileToDataUrl(file) : undefined,
+      });
+      toast('已送出，管理中心確認後入帳'); renderFees();
+    });
+  });
+}
+
+// ---------- 投票 ----------
+async function renderVotes() {
+  const r = await api('vote_list', { site_id: siteId(), unit_id: UNIT.unit_id });
+  $('#main').innerHTML = `<div class="card" style="background:#fff8e1">ℹ️ ${esc(r.disclaimer)}每戶一票，同戶多人時以第一位投的為準，投了不能改。</div>
+    ${r.votes.map((v) => `<div class="card">
+      <div class="row"><h2 class="grow" style="margin:0">${esc(v.title)}</h2><span class="tag ${v.closed ? '' : 'green'}">${v.closed ? '已截止' : '進行中'}</span></div>
+      <div class="muted">截止：${fmtTime(v.closes_at)}${v.weight_by === 'area' ? '・依坪數計票' : '・每戶一票'}</div>
+      ${v.description ? `<p style="white-space:pre-wrap">${esc(v.description)}</p>` : ''}
+      ${v.mine ? `<p>✅ 本戶已投：<b>${esc(v.options[v.mine.option_index])}</b> <span class="muted">（${esc(v.mine.display_name)} ${fmtTime(v.mine.created_at)}）</span></p>`
+        : v.closed ? '<p class="muted">本戶未投票</p>'
+        : `<div class="row">${v.options.map((o, i) => `<button class="btn sub grow" data-vote="${v.id}" data-opt="${i}">${esc(o)}</button>`).join('')}</div>`}
+      ${v.results ? voteBars(v) : ''}
+    </div>`).join('') || '<div class="card muted center">目前沒有投票</div>'}`;
+  $$('[data-vote]').forEach((b) => b.onclick = () => confirm(`確定投「${b.textContent}」？投了不能改`) && run(b, async () => {
+    await api('vote_cast', { vote_id: b.dataset.vote, unit_id: UNIT.unit_id, option_index: Number(b.dataset.opt) });
+    toast('已投票'); renderVotes();
+  }));
+}
+
 (async () => {
   try {
     await login('resident');
@@ -321,7 +389,7 @@ async function renderRepair(id) {
     await load();
     tabs($('#nav'), show);
     const page = params.get('page');
-    show(ME.state !== 'active' || page === 'bind' ? 'bind' : ['parcels', 'visitors', 'facilities', 'repairs'].includes(page) ? page : 'notices');
+    show(ME.state !== 'active' || page === 'bind' ? 'bind' : ['parcels', 'visitors', 'facilities', 'repairs', 'fees', 'votes'].includes(page) ? page : 'notices');
   } catch (e) {
     if (e.message !== 'redirect') $('#main').innerHTML = `<div class="card">${esc(e.message)}</div>`;
   }

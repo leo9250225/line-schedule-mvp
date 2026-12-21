@@ -6,11 +6,15 @@ import type { LineMessage } from './deps.ts';
 export const RELATIONS = ['owner', 'tenant', 'family'] as const;
 export const RELATION_LABEL: Record<string, string> = { owner: '屋主', tenant: '租客', family: '家屬' };
 
-export interface UnitCsvRow { building: string; floor: string | null; unit_no: string; area_ping: number | null }
+export interface UnitCsvRow {
+  building: string; floor: string | null; unit_no: string; area_ping: number | null;
+  /** 沒有這個欄位時為 undefined（匯入時不改原值） */
+  parking_spaces?: number; virtual_account?: string | null;
+}
 
 /**
  * 解析戶別 CSV。第一列為標題，欄位名稱可用中英文：
- * building/棟別、floor/樓層、unit_no/戶號、area_ping/坪數。戶號必填。
+ * building/棟別、floor/樓層、unit_no/戶號、area_ping/坪數、parking_spaces/車位、virtual_account/虛擬帳號。戶號必填。
  */
 export function parseUnitsCsv(text: string): { rows: UnitCsvRow[]; errors: string[] } {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim() !== '');
@@ -21,11 +25,14 @@ export function parseUnitsCsv(text: string): { rows: UnitCsvRow[]; errors: strin
     floor: 'floor', '樓層': 'floor', '樓': 'floor',
     unit_no: 'unit_no', '戶號': 'unit_no', unit: 'unit_no',
     area_ping: 'area_ping', '坪數': 'area_ping', area: 'area_ping',
+    parking_spaces: 'parking_spaces', '車位': 'parking_spaces', '車位數': 'parking_spaces', parking: 'parking_spaces',
+    virtual_account: 'virtual_account', '虛擬帳號': 'virtual_account',
   };
   const header = splitCsvLine(lines[0]).map((h) => alias[h.trim().toLowerCase()] ?? alias[h.trim()]);
   if (!header.includes('unit_no')) return { rows: [], errors: ['找不到「戶號」欄位（unit_no）'] };
   const rows: UnitCsvRow[] = [];
   const seen = new Set<string>();
+  const seenVa = new Set<string>();
   lines.slice(1).forEach((line, i) => {
     const cells = splitCsvLine(line);
     const r: Record<string, string> = {};
@@ -40,12 +47,25 @@ export function parseUnitsCsv(text: string): { rows: UnitCsvRow[]; errors: strin
     const key = `${r.building ?? ''}|${r.unit_no}`;
     if (seen.has(key)) { errors.push(`第 ${lineNo} 列：${unitLabel(r.building ?? '', r.unit_no)} 重複`); return; }
     seen.add(key);
-    rows.push({ building: r.building ?? '', floor: r.floor || null, unit_no: r.unit_no, area_ping: area });
+    const row: UnitCsvRow = { building: r.building ?? '', floor: r.floor || null, unit_no: r.unit_no, area_ping: area };
+    if (header.includes('parking_spaces')) {
+      const n = r.parking_spaces ? Number(r.parking_spaces) : 0;
+      if (!Number.isInteger(n) || n < 0) { errors.push(`第 ${lineNo} 列：車位「${r.parking_spaces}」不是整數`); return; }
+      row.parking_spaces = n;
+    }
+    if (header.includes('virtual_account')) {
+      const va = (r.virtual_account ?? '').replace(/[\s-]/g, '');
+      if (va && !/^\d{6,20}$/.test(va)) { errors.push(`第 ${lineNo} 列：虛擬帳號「${r.virtual_account}」格式錯誤`); return; }
+      if (va && seenVa.has(va)) { errors.push(`第 ${lineNo} 列：虛擬帳號 ${va} 重複`); return; }
+      if (va) seenVa.add(va);
+      row.virtual_account = va || null;
+    }
+    rows.push(row);
   });
   return { rows, errors };
 }
 
-function splitCsvLine(line: string): string[] {
+export function splitCsvLine(line: string): string[] {
   const out: string[] = [];
   let cur = '', q = false;
   for (let i = 0; i < line.length; i++) {

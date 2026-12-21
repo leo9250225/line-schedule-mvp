@@ -37,6 +37,8 @@ function buildNav() {
   if (on('visitors') && ROLE !== 'committee') t.push(['visitors', '🚪 訪客']);
   if (on('facilities')) t.push(['facilities', '🏊 公設']);
   if (on('repairs')) t.push(['repairs', '🔧 報修']);
+  if (on('fees')) t.push(['fees', '💰 管理費']);
+  if (on('votes')) t.push(['votes', '🗳️ 投票']);
   if (ROLE === 'admin') {
     t.push(['sites', '🏢 案場與帳號'], ['guards', '🛡️ 保全']);
     if ((ME.company?.modules || []).includes('schedule')) t.push(['leaves', '🌴 劃休'], ['shifts', '📅 班表']);
@@ -46,7 +48,7 @@ function buildNav() {
 }
 
 function show(tab) {
-  const fn = { platform, residents, notices, parcels, visitors, facilities, repairs, sites, guards, leaves, shifts }[tab];
+  const fn = { platform, residents, notices, parcels, visitors, facilities, repairs, fees: () => fees(), votes, sites, guards, leaves, shifts }[tab];
   if (fn) fn().catch((e) => toast(e.message, true));
 }
 
@@ -67,12 +69,12 @@ async function residents() {
         <button class="btn sub sm" id="printBtn">列印綁定通知單</button>
         <input type="file" id="csvFile" accept=".csv,text/csv" class="hidden">
       </div>
-      <p class="muted">CSV 欄位：棟別,樓層,戶號,坪數（第一列為標題）。已存在的戶號只更新樓層與坪數，不會改驗證碼。</p>
+      <p class="muted">CSV 欄位：棟別,樓層,戶號,坪數，可加 車位,虛擬帳號（第一列為標題）。已存在的戶號只更新這些欄位，不會改驗證碼；沒有「車位」「虛擬帳號」欄時保留原值。</p>
       <table>
-        <tr><th>戶號</th><th>坪數</th><th>驗證碼</th><th>住戶</th><th></th></tr>
+        <tr><th>戶號</th><th>坪數／車位</th><th>驗證碼</th><th>住戶</th><th></th></tr>
         ${units.map((u) => `<tr>
           <td>${esc(u.building)} ${esc(u.unit_no)}${u.status === 'vacant' ? ' <span class="tag">空戶</span>' : ''}${u.locked ? ' <span class="tag urgent">鎖定中</span>' : ''}</td>
-          <td>${u.area_ping ?? ''}</td><td><code>${esc(u.bind_code)}</code></td>
+          <td>${u.area_ping ?? ''}${u.parking_spaces ? `／${u.parking_spaces} 車位` : ''}${u.virtual_account ? `<div class="muted">虛擬帳號 ${esc(u.virtual_account)}</div>` : ''}</td><td><code>${esc(u.bind_code)}</code></td>
           <td>${u.residents.map((r) => `<div>${esc(r.display_name)} <span class="muted">${REL[r.relation]}${r.is_primary ? '・主要' : ''}${r.status === 'pending' ? '・待審' : ''} ${esc(r.phone || '')}</span>
             <button class="btn danger sm" data-rm="${u.id}|${r.membership_id}" title="移除">✕</button></div>`).join('')}</td>
           <td class="row"><button class="btn sub sm" data-regen="${u.id}">重發碼</button><button class="btn danger sm" data-out="${u.id}">遷出</button></td>
@@ -453,6 +455,188 @@ async function wizard(id) {
   });
 }
 
+// ================= 管理費 =================
+const BST = { unpaid: '未繳', partial: '部分繳', paid: '已繳', waived: '免繳' };
+const PMETHOD = { transfer: '轉帳', cash: '現金', cvs: '超商', other: '其他' };
+const FEE_VIEWS = [['bills', '帳單'], ['reconcile', '銀行對帳'], ['pending', '待處理'], ['report', '報表'], ['expenses', '支出'], ['rule', '計費設定']];
+let FEE_VIEW = 'bills', FEE_MONTH = new Date().toLocaleDateString('sv', { timeZone: TZ }).slice(0, 7);
+const money = (n) => Number(n || 0).toLocaleString();
+
+async function fees(view) {
+  if (view) FEE_VIEW = view;
+  const mgr = ROLE !== 'committee';
+  const views = FEE_VIEWS.filter(([k]) => mgr || ['bills', 'report'].includes(k));
+  if (!views.some(([k]) => k === FEE_VIEW)) FEE_VIEW = 'bills';
+  $('#main').innerHTML = `<div class="card row noprint">${views.map(([k, v]) => `<button class="btn ${k === FEE_VIEW ? '' : 'sub'} sm" data-fv="${k}">${v}<span id="fvc_${k}"></span></button>`).join('')}
+    ${['bills', 'report'].includes(FEE_VIEW) ? `<input type="month" id="fmonth" value="${FEE_MONTH}" style="width:auto;margin-left:auto">` : ''}</div><div id="fbody"></div>`;
+  $$('[data-fv]').forEach((b) => b.onclick = () => fees(b.dataset.fv));
+  if ($('#fmonth')) $('#fmonth').onchange = () => { FEE_MONTH = $('#fmonth').value; fees(); };
+  await { bills: feeBills, reconcile: feeReconcile, pending: feePending, report: feeReport, expenses: feeExpenses, rule: feeRule }[FEE_VIEW](mgr);
+}
+
+async function feeBills(mgr) {
+  const [r, info] = await Promise.all([api('fee_bill_list', { site_id: SITE.id, period: FEE_MONTH }), api('fee_rule_get', { site_id: SITE.id })]);
+  const s = r.summary;
+  if (mgr && s.pending + s.unmatched) $('#fvc_pending').textContent = `（${s.pending + s.unmatched}）`;
+  $('#fbody').innerHTML = `
+    ${!info.rule ? `<div class="card" style="background:#fff4e5">⚠️ 尚未設定計費規則${mgr ? '，請先到「計費設定」' : ''}。</div>` : ''}
+    <div class="card"><div class="row">
+      <div class="grow"><div class="muted">${r.period} 應收</div><div class="big">${money(s.billed)}</div></div>
+      <div class="grow"><div class="muted">已收</div><div class="big">${money(s.collected)}</div></div>
+      <div class="grow"><div class="muted">繳清戶數</div><div class="big">${s.settled}/${s.bills}</div></div></div>
+      ${mgr && info.rule ? `<div class="row" style="margin-top:8px"><button class="btn sub sm" id="fgen">開立 ${r.period} 帳單</button>
+        <span class="muted">每月 1 日系統會自動開立；月中才開始用、或新增戶別時可手動補開（已開的不會重複）。</span></div>` : ''}
+      ${info.units.no_area && info.rule && info.rule.method === 'per_ping' ? `<p class="tag urgent">有 ${info.units.no_area} 戶沒有坪數，不會開單，請到「住戶」匯入坪數</p>` : ''}</div>
+    <div class="card"><table><tr><th>戶號</th><th>應繳</th><th>已繳</th><th>狀態</th><th>期限</th><th></th></tr>
+      ${r.bills.map((b) => `<tr class="${b.overdue ? 'overdue' : ''}"><td>${esc(b.unit_text)}</td><td>${money(b.amount)}</td><td>${money(b.paid_amount)}</td>
+        <td>${BST[b.status]}${b.overdue ? ' <span class="tag urgent">逾期</span>' : ''}${b.note ? `<div class="muted">${esc(b.note)}</div>` : ''}</td><td>${b.due_date}</td>
+        <td class="row">${mgr && (b.status === 'unpaid' || b.status === 'partial') ? `<button class="btn sub sm" data-cash="${b.id}" data-amt="${b.remaining}">登記收款</button>` : ''}
+          ${mgr && b.status === 'unpaid' ? `<button class="btn sub sm" data-waive="${b.id}">免繳</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">這個月沒有帳單</td></tr>'}
+    </table><div class="row" style="margin-top:8px"><button class="btn sub sm" id="fexp">⬇️ 匯出本月帳單（Excel）</button></div></div>`;
+  if ($('#fgen')) $('#fgen').onclick = (e) => run(e.target, async () => {
+    const g = await api('fee_generate', { site_id: SITE.id, period: FEE_MONTH });
+    toast(`新開 ${g.created} 張${g.missing_area.length ? `，${g.missing_area.length} 戶沒坪數略過` : ''}`); fees();
+  });
+  $$('[data-cash]').forEach((b) => b.onclick = () => {
+    const amt = prompt('收款金額', b.dataset.amt); if (!amt) return;
+    const method = prompt('方式：現金／轉帳／超商', '現金'); if (!method) return;
+    run(b, async () => {
+      await api('fee_payment_record', { bill_id: b.dataset.cash, amount: Number(amt), method: { 現金: 'cash', 轉帳: 'transfer', 超商: 'cvs' }[method.trim()] || 'other' });
+      toast('已入帳'); fees();
+    });
+  });
+  $$('[data-waive]').forEach((b) => b.onclick = () => { const note = prompt('免繳原因'); if (note) run(b, async () => { await api('fee_bill_waive', { id: b.dataset.waive, note }); fees(); }); });
+  $('#fexp').onclick = (e) => run(e.target, async () => { const x = await api('fee_export', { site_id: SITE.id, month: FEE_MONTH, kind: 'bills' }); downloadText(x.filename, x.csv); });
+}
+
+const MAP_FIELDS = [['date', '交易日期 *'], ['amount', '存入金額 *'], ['ref', '交易序號（防重複）'], ['account', '虛擬帳號'], ['memo', '備註／摘要']];
+async function feeReconcile() {
+  $('#fbody').innerHTML = `<div class="card"><h2>匯入銀行明細</h2>
+    <p class="muted">從網路銀行下載存款明細 CSV 上傳。系統用「虛擬帳號」或「備註裡的戶號＋金額剛好等於帳單」自動配對，配不到的放到「待處理」。同一筆（交易序號相同）重複匯入會略過。</p>
+    <input type="file" id="bankFile" accept=".csv,text/csv"><div id="bankMap"></div></div>`;
+  $('#bankFile').onchange = () => run(null, async () => {
+    const csv = await readCsvFile($('#bankFile').files[0]);
+    const h = await api('fee_import_headers', { site_id: SITE.id, csv });
+    $('#bankMap').innerHTML = `<h3>欄位對應</h3><p class="muted">第一次用這家銀行請確認一次，之後會記住。</p>
+      ${MAP_FIELDS.map(([k, label]) => `<label>${label}</label><select id="map_${k}"><option value="">（沒有）</option>${h.headers.map((x) => `<option ${h.mapping[k] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`).join('')}
+      <h3>前幾列預覽</h3><div style="overflow:auto"><table><tr>${h.headers.map((x) => `<th>${esc(x)}</th>`).join('')}</tr>${h.sample.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table></div>
+      <button class="btn block" id="bankGo" style="margin-top:10px">匯入並自動配對</button><div id="bankOut"></div>`;
+    $('#bankGo').onclick = (e) => run(e.target, async () => {
+      const mapping = Object.fromEntries(MAP_FIELDS.map(([k]) => [k, $(`#map_${k}`).value]).filter(([, v]) => v));
+      const r = await api('fee_import_bank', { site_id: SITE.id, csv, mapping });
+      $('#bankOut').innerHTML = `<div class="card" style="background:#f0fff4"><b>匯入 ${r.imported} 筆：自動配對 ${r.matched} 筆、待處理 ${r.unmatched} 筆</b>
+        <div class="muted">重複略過 ${r.duplicates} 筆、非存入列略過 ${r.skipped} 列</div>
+        ${r.errors.length ? `<div class="tag urgent">有 ${r.errors.length} 列看不懂：</div><pre>${esc(r.errors.join('\n'))}</pre>` : ''}
+        ${r.unmatched ? '<button class="btn sm" id="toPending">到「待處理」手動配對</button>' : ''}</div>`;
+      if ($('#toPending')) $('#toPending').onclick = () => fees('pending');
+    });
+  });
+}
+
+async function feePending() {
+  const list = await api('fee_payment_list', { site_id: SITE.id });
+  const units = await api('unit_list', { site_id: SITE.id });
+  $('#fbody').innerHTML = `<div class="card"><h2>待處理款項（${list.length}）</h2>
+    <p class="muted">住戶上傳的轉帳證明、以及銀行明細裡配不到的款項。選好帳單按「配對」；不是管理費的按「退回」。</p>
+    <table><tr><th>日期</th><th>金額</th><th>來源</th><th>戶號／帳單</th><th></th></tr>
+    ${list.map((p) => `<tr><td>${p.paid_on}</td><td><b>${money(p.amount)}</b></td>
+      <td>${p.status === 'pending' ? '<span class="tag outage">住戶上傳</span>' : '<span class="tag">銀行</span>'} ${esc(p.memo || '')}
+        ${p.bank_account ? `<div class="muted">帳號 ${esc(p.bank_account)}</div>` : ''}${p.proof ? `<div><a href="${esc(p.proof)}" target="_blank">看截圖</a></div>` : ''}</td>
+      <td>${p.unit_text ? esc(p.unit_text) : `<select data-unit="${p.id}"><option value="">選戶號</option>${units.map((u) => `<option value="${u.id}">${esc(u.building)} ${esc(u.unit_no)}</option>`).join('')}</select>`}
+        <select data-bill="${p.id}">${(p.open_bills || []).map((b) => `<option value="${b.id}">${b.period}（未繳 ${money(b.remaining)}）</option>`).join('') || '<option value="">（沒有未繳帳單）</option>'}</select></td>
+      <td class="row"><button class="btn sm" data-assign="${p.id}">配對</button><button class="btn danger sm" data-reject="${p.id}">退回</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">沒有待處理的款項 🎉</td></tr>'}
+    </table></div>`;
+  // 銀行款項不知道是哪一戶：選了戶號再載入那一戶的未繳帳單
+  $$('[data-unit]').forEach((sel) => sel.onchange = () => run(null, async () => {
+    const mine = sel.value ? await api('fee_open_bills', { unit_id: sel.value }) : [];
+    $(`[data-bill="${sel.dataset.unit}"]`).innerHTML = mine.map((b) => `<option value="${b.id}">${b.period}（未繳 ${money(b.remaining)}）</option>`).join('') || '<option value="">（沒有未繳帳單）</option>';
+  }));
+  $$('[data-assign]').forEach((b) => b.onclick = () => run(b, async () => {
+    const bill = $(`[data-bill="${b.dataset.assign}"]`).value;
+    if (!bill) throw new Error('請選擇帳單');
+    await api('fee_payment_assign', { payment_id: b.dataset.assign, bill_id: bill }); toast('已配對入帳'); fees();
+  }));
+  $$('[data-reject]').forEach((b) => b.onclick = () => { const note = prompt('退回原因（住戶看得到）', '不是管理費'); if (note !== null) run(b, async () => { await api('fee_payment_reject', { payment_id: b.dataset.reject, note }); fees(); }); });
+}
+
+async function feeReport() {
+  const r = await api('fee_report', { site_id: SITE.id, month: FEE_MONTH });
+  $('#fbody').innerHTML = `<div class="card"><h2>${esc(r.site_name)} ${r.month} 收支表</h2>
+      <table><tr><th>項目</th><th>金額</th></tr>
+        <tr><td>本月管理費應收</td><td>${money(r.billed)}</td></tr><tr><td>本月管理費已收（收繳率 ${r.collection_rate}%）</td><td>${money(r.collected_for_period)}</td></tr>
+        ${r.income.map((x) => `<tr><td>收入：管理費（${PMETHOD[x.method] || x.method}，${x.n} 筆，依入帳日）</td><td>${money(x.total)}</td></tr>`).join('')}
+        <tr><td><b>收入合計</b></td><td><b>${money(r.income_total)}</b></td></tr>
+        ${r.expenses.map((x) => `<tr><td>支出：${esc(x.category)} ${x.spent_on} ${esc(x.note || '')}</td><td>-${money(x.amount)}</td></tr>`).join('')}
+        <tr><td><b>支出合計</b></td><td><b>${r.expense_total ? "-" + money(r.expense_total) : 0}</b></td></tr>
+        <tr><td><b>本月結餘</b></td><td><b>${money(r.net)}</b></td></tr></table>
+      <div class="row noprint" style="margin-top:8px"><button class="btn sub sm" data-ex="summary">⬇️ 匯出收支表</button><button class="btn sub sm" onclick="print()">🖨️ 列印</button></div></div>
+    <div class="card"><h2>欠費清單（截至 ${r.month}，合計 ${money(r.arrears_total)} 元）</h2>
+      <table><tr><th>戶號</th><th>欠費月數</th><th>金額</th><th>最早未繳</th></tr>
+      ${r.arrears.map((a) => `<tr class="${a.months >= 3 ? 'overdue' : ''}"><td>${esc(a.unit_text)}</td><td>${a.months}</td><td>${money(a.owed)}</td><td>${a.oldest}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">沒有欠費 🎉</td></tr>'}</table>
+      <div class="row noprint" style="margin-top:8px"><button class="btn sub sm" data-ex="arrears">⬇️ 匯出欠費清單</button></div></div>`;
+  $$('[data-ex]').forEach((b) => b.onclick = () => run(b, async () => { const x = await api('fee_export', { site_id: SITE.id, month: FEE_MONTH, kind: b.dataset.ex }); downloadText(x.filename, x.csv); }));
+}
+
+async function feeExpenses() {
+  const r = await api('fee_report', { site_id: SITE.id, month: FEE_MONTH });
+  $('#fbody').innerHTML = `<div class="card"><h2>新增支出</h2><p class="muted">給每月收支表用（不是會計總帳）。</p>
+      <div class="row"><input type="date" id="x_d" value="${new Date().toLocaleDateString('sv', { timeZone: TZ })}" style="width:auto"><input id="x_c" placeholder="項目（清潔、水電…）" class="grow">
+        <input id="x_a" type="number" placeholder="金額" style="width:120px"><input id="x_n" placeholder="說明" class="grow"><button class="btn" id="x_go">新增</button></div></div>
+    <div class="card"><h2>${r.month} 支出</h2><table><tr><th>日期</th><th>項目</th><th>金額</th><th>說明</th><th></th></tr>
+      ${r.expenses.map((x) => `<tr><td>${x.spent_on}</td><td>${esc(x.category)}</td><td>${money(x.amount)}</td><td>${esc(x.note || '')}</td><td><button class="btn danger sm" data-xdel="${x.id}">✕</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">沒有支出</td></tr>'}</table></div>`;
+  $('#x_go').onclick = (e) => run(e.target, async () => {
+    await api('fee_expense_add', { site_id: SITE.id, spent_on: $('#x_d').value, category: $('#x_c').value, amount: Number($('#x_a').value), note: $('#x_n').value });
+    FEE_MONTH = $('#x_d').value.slice(0, 7); toast('已新增'); fees();
+  });
+  $$('[data-xdel]').forEach((b) => b.onclick = () => confirm('刪除這筆支出？') && run(b, async () => { await api('fee_expense_delete', { id: b.dataset.xdel }); fees(); }));
+}
+
+async function feeRule() {
+  const { rule, units } = await api('fee_rule_get', { site_id: SITE.id });
+  const r = rule || { method: 'per_ping', unit_price: 60, parking_fee: 0, due_day: 15, payment_info: '' };
+  $('#fbody').innerHTML = `<div class="card"><h2>計費規則</h2>
+    <label>計費方式</label><select id="r_m"><option value="per_ping" ${r.method === 'per_ping' ? 'selected' : ''}>每坪單價 × 坪數</option><option value="fixed" ${r.method === 'fixed' ? 'selected' : ''}>每戶固定金額</option></select>
+    <div class="row"><div class="grow"><label id="r_pl">${r.method === 'fixed' ? '每戶金額（元）' : '每坪單價（元）'}</label><input id="r_p" type="number" value="${r.unit_price}"></div>
+      <div class="grow"><label>每個車位每月（元）</label><input id="r_pk" type="number" value="${r.parking_fee}"></div>
+      <div class="grow"><label>每月繳費期限（日）</label><input id="r_d" type="number" min="1" max="28" value="${r.due_day}"></div></div>
+    <label>繳費方式說明（住戶看得到）</label><textarea id="r_i" placeholder="例：台灣銀行（004）帳號 123-456-789 戶名 OO 社區管理委員會；或到管理中心繳現金">${esc(r.payment_info || '')}</textarea>
+    <p class="muted">共 ${units.units} 戶；沒坪數 ${units.no_area} 戶、車位 ${units.parking} 個、有虛擬帳號 ${units.with_va} 戶。坪數、車位、虛擬帳號在「住戶」頁用 CSV 匯入。<br>改規則只影響之後開的帳單。</p>
+    <button class="btn block" id="r_go">儲存</button></div>`;
+  $('#r_m').onchange = () => { $('#r_pl').textContent = $('#r_m').value === 'fixed' ? '每戶金額（元）' : '每坪單價（元）'; };
+  $('#r_go').onclick = (e) => run(e.target, async () => {
+    await api('fee_rule_save', { site_id: SITE.id, method: $('#r_m').value, unit_price: Number($('#r_p').value), parking_fee: Number($('#r_pk').value), due_day: Number($('#r_d').value), payment_info: $('#r_i').value });
+    toast('已儲存');
+  });
+}
+
+// ================= 投票 =================
+async function votes() {
+  const r = await api('vote_list', { site_id: SITE.id });
+  const inTwoWeeks = new Date(Date.now() + 14 * 86400e3);
+  $('#main').innerHTML = `<div class="card" style="background:#fff8e1">ℹ️ ${esc(r.disclaimer)}（公寓大廈管理條例規定的事項仍要開區權會決議）</div>
+    <div class="card"><h2>發起投票</h2>
+      <label>題目</label><input id="vt" maxlength="100">
+      <label>說明（選填）</label><textarea id="vd"></textarea>
+      <label>選項（一行一個，2～10 個）</label><textarea id="vo">贊成\n反對</textarea>
+      <div class="row"><div class="grow"><label>計票方式</label><select id="vw"><option value="unit">每戶一票</option><option value="area">依坪數（區分所有權比例）</option></select></div>
+        <div class="grow"><label>截止時間</label><input id="vc" type="datetime-local" value="${new Date(inTwoWeeks.getTime() - inTwoWeeks.getTimezoneOffset() * 60000).toISOString().slice(0, 16)}"></div></div>
+      <label class="row" style="display:flex"><input type="checkbox" id="vn" style="width:auto"> 用 LINE 通知所有住戶（會用掉推播則數）</label>
+      <button class="btn block" id="vgo">發起</button></div>
+    ${r.votes.map((v) => `<div class="card"><div class="row"><h2 class="grow" style="margin:0">${esc(v.title)}</h2>
+        <span class="tag ${v.cancelled_at ? 'urgent' : v.closed ? '' : 'green'}">${v.cancelled_at ? '已取消' : v.closed ? '已截止' : '進行中'}</span></div>
+      <div class="muted">截止 ${fmtTime(v.closes_at)}・${v.weight_by === 'area' ? '依坪數' : '每戶一票'}</div>
+      ${v.description ? `<p style="white-space:pre-wrap">${esc(v.description)}</p>` : ''}${voteBars(v)}
+      ${!v.closed ? `<button class="btn danger sm" data-vcancel="${v.id}">取消投票</button>` : ''}</div>`).join('')}`;
+  $('#vgo').onclick = (e) => run(e.target, async () => {
+    const x = await api('vote_create', {
+      site_id: SITE.id, title: $('#vt').value, description: $('#vd').value, options: $('#vo').value.split('\n').map((s) => s.trim()).filter(Boolean),
+      weight_by: $('#vw').value, closes_at: new Date($('#vc').value).toISOString(), notify: $('#vn').checked,
+    });
+    toast(x.pushed ? '已發起並通知住戶' : '已發起'); votes();
+  });
+  $$('[data-vcancel]').forEach((b) => b.onclick = () => confirm('取消這個投票？') && run(b, async () => { await api('vote_cancel', { id: b.dataset.vcancel }); votes(); }));
+}
+
 // ================= 公司主管：案場、帳號、保全、劃休、班表 =================
 async function sites() {
   const list = await api('site_list');
@@ -460,11 +644,11 @@ async function sites() {
     <div class="card"><h2>新增案場（社區）</h2><div class="row"><input id="s_name" placeholder="名稱" class="grow"><input id="s_addr" placeholder="地址" class="grow"><button class="btn" id="s_go">新增</button></div></div>
     <div class="card"><h2>案場</h2><table><tr><th>名稱</th><th>社區代碼</th><th>啟用模組</th></tr>
       ${list.map((s) => `<tr><td>${esc(s.name)}</td><td><code>${esc(s.code || '')}</code></td>
-        <td>${['schedule', 'residents', 'notices', 'parcels', 'visitors', 'facilities', 'repairs'].map((m) => {
+        <td>${['schedule', 'residents', 'notices', 'parcels', 'visitors', 'facilities', 'repairs', 'fees', 'votes'].map((m) => {
           const licensed = s.company_modules.includes(m === 'schedule' ? 'schedule' : 'community');
           return `<label class="row" style="display:inline-flex;margin:0 8px 0 0;color:${licensed ? '#111' : '#aaa'}" title="${licensed ? '' : '貴公司尚未購買此模組'}"><input type="checkbox" data-mod="${s.id}" value="${m}" ${s.modules.includes(m) ? 'checked' : ''} ${licensed ? '' : 'disabled'}> ${MODULE_LABEL[m]}</label>`;
         }).join('')}</td></tr>`).join('')}
-    </table><p class="muted">灰色的是貴公司尚未購買的模組（排班／社區管理），請洽系統商。管理費、投票在後續階段開放。</p></div>
+    </table><p class="muted">灰色的是貴公司尚未購買的模組（排班／社區管理），請洽系統商。</p></div>
     ${SITE ? `<div class="card"><h2>${esc(SITE.name)}：建立總幹事／委員帳號</h2>
       <div class="row"><input id="i_name" placeholder="姓名" class="grow"><select id="i_role" style="width:auto"><option value="manager">總幹事</option><option value="committee">管委會委員</option></select><button class="btn" id="i_go">產生邀請碼</button></div>
       <div id="i_out"></div></div>` : ''}`;

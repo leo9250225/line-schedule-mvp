@@ -8,6 +8,7 @@ import { decideMember } from './community.ts';
 import { decideVisitor } from './community2.ts';
 import { PARCEL_KIND_LABEL, unitLabel } from './community-logic.ts';
 import { AppError } from './deps.ts';
+import { feeReply } from './community3.ts';
 
 /** 驗證 X-Line-Signature（HMAC-SHA256, base64） */
 export async function verifySignature(channelSecret: string, rawBody: string, signature: string | null): Promise<boolean> {
@@ -77,11 +78,11 @@ async function parcelReply(deps: Deps, userId: string, siteId: string | null): P
   return [{ type: 'text', text: `${text}\n\n領件 QR Code：${url}?page=parcels`.slice(0, 4900) }];
 }
 
-const HELP = '請使用下方選單操作：\n・公告、包裹、訪客、公設、報修都在「住戶頁」\n・輸入「包裹」可查詢待領件數';
+const HELP = '請使用下方選單操作：\n・公告、包裹、訪客、公設、報修、管理費、投票都在「住戶頁」\n・輸入「包裹」可查詢待領件數、「管理費」查本期金額';
 const STAFF_HELP = '請使用下方選單操作：\n・櫃台（包裹、訪客）、班表、劃休都在「保全頁」\n・輸入「交班」可開啟交班事項';
 /** 關鍵字 → 頁面連結（Reply 免費） */
 const LINKS: Record<string, [string, string]> = {
-  '報修': ['線上報修', 'repairs'], '訪客': ['訪客預約', 'visitors'], '公設': ['公設預約', 'facilities'], '公告': ['社區公告', 'notices'],
+  '報修': ['線上報修', 'repairs'], '訪客': ['訪客預約', 'visitors'], '公設': ['公設預約', 'facilities'], '公告': ['社區公告', 'notices'], '投票': ['社區意見調查', 'votes'],
 };
 
 export async function handleWebhookEvents(deps: Deps, events: any[], ctx?: { line: Line; channel: ChannelRow | null }): Promise<void> {
@@ -101,6 +102,7 @@ export async function handleWebhookEvents(deps: Deps, events: any[], ctx?: { lin
           const url = await guardUrl(deps, channel?.company_id ?? null);
           await reply(ev.replyToken, text === '交班' ? `交班事項請點：\n${url}?tab=counter&v=visitors` : `${STAFF_HELP}\n${url}`);
         } else if (text === '包裹') await line.reply(ev.replyToken, await parcelReply(deps, userId, siteId));
+        else if (text === '管理費' || text === '繳費') await reply(ev.replyToken, await feeReply(deps, userId, siteId));
         else if (Object.hasOwn(LINKS, text)) {
           const [name, page] = LINKS[text];
           await reply(ev.replyToken, `${name}請點：\n${await residentUrl(deps, siteId)}?page=${page}`);

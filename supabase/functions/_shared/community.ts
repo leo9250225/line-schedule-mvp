@@ -214,7 +214,7 @@ export const communityActions: Record<string, Handler> = {
     const siteId = requireSiteId(b);
     requireManager(c, siteId);
     const units = await sql.query(
-      `select id, building, floor, unit_no, area_ping, bind_code, status, coalesce(bind_locked_until > $2, false) as locked from units where site_id = $1
+      `select id, building, floor, unit_no, area_ping, parking_spaces, virtual_account, bind_code, status, coalesce(bind_locked_until > $2, false) as locked from units where site_id = $1
        order by building, unit_no`, [siteId, now()],
     );
     const residents = await sql.query(
@@ -237,17 +237,22 @@ export const communityActions: Record<string, Handler> = {
     const { rows, errors } = parseUnitsCsv(String(b.csv ?? ''));
     if (errors.length) return { created: 0, updated: 0, errors };
     let created = 0, updated = 0;
-    await sql.tx(async (tx) => {
+    try { await sql.tx(async (tx) => {
       for (const r of rows) {
         const [x] = await tx.query(
-          `insert into units (site_id, building, floor, unit_no, area_ping, bind_code) values ($1,$2,$3,$4,$5,$6)
-           on conflict (site_id, building, unit_no) do update set floor = excluded.floor, area_ping = excluded.area_ping
+          `insert into units (site_id, building, floor, unit_no, area_ping, bind_code, parking_spaces, virtual_account) values ($1,$2,$3,$4,$5,$6,coalesce($7::int,0),$8)
+           on conflict (site_id, building, unit_no) do update set floor = excluded.floor, area_ping = excluded.area_ping,
+             parking_spaces = case when $7::int is null then units.parking_spaces else excluded.parking_spaces end,
+             virtual_account = case when $9 then excluded.virtual_account else units.virtual_account end
            returning (xmax = 0) as inserted`,
-          [siteId, r.building, r.floor, r.unit_no, r.area_ping, randomDigits(6)],
+          [siteId, r.building, r.floor, r.unit_no, r.area_ping, randomDigits(6), r.parking_spaces ?? null, r.virtual_account ?? null, r.virtual_account !== undefined],
         );
         if (x.inserted) created++; else updated++;
       }
-    });
+    }); } catch (e) {
+      if (String(e).includes('units_site_virtual_account_key')) return { created: 0, updated: 0, errors: ['有虛擬帳號和社區裡其他戶重複，請檢查'] };
+      throw e;
+    }
     return { created, updated, errors: [] };
   },
 
