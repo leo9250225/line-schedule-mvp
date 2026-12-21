@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header><h1>🛡️ 保全</h1><span id="who" class="muted" style="color:#fff"></span></header>
+<header><h1>🛡️ 保全</h1><select id="siteSel" class="hidden" aria-label="切換櫃台社區"></select><span id="who" class="muted" style="color:#fff"></span></header>
 <nav class="tabs hidden" id="nav">
   <button data-tab="counter" class="on">🏢 櫃台</button>
   <button data-tab="shifts">📅 班表</button>
@@ -19,7 +19,7 @@
 <script src="vendor/qrcode.js"></script>
 <script src="common.js"></script>
 <script>
-let ME = null, SITE = null, UNITS = [];
+let ME = null, SITE = null, UNITS = [], COUNTER_SITES = [];
 
 function renderGuardBind() {
   $('#main').innerHTML = `<div class="card">
@@ -225,17 +225,35 @@ async function start() {
   ME = await api('me');
   if (!ME.guard) return renderGuardBind();
   $('#who').textContent = ME.guard.name;
-  SITE = ME.sites.find((s) => s.id === ME.guard.site_id) || null;
+  // 櫃台社區：主要派駐社區＋今天有班的社區（保全常在多個社區之間調度）
+  COUNTER_SITES = ME.sites.filter((s) => ME.counter_site_ids.includes(s.id));
+  const last = localStorage.getItem('counterSite');
+  SITE = COUNTER_SITES.find((s) => s.id === last) || COUNTER_SITES.find((s) => s.id === ME.guard.site_id) || COUNTER_SITES[0] || null;
+  const sel = $('#siteSel');
+  sel.innerHTML = COUNTER_SITES.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  if (SITE) sel.value = SITE.id;
+  sel.classList.toggle('hidden', COUNTER_SITES.length < 2);
+  sel.onchange = () => { SITE = COUNTER_SITES.find((s) => s.id === sel.value); UNITS = []; localStorage.setItem('counterSite', SITE.id); show('counter'); };
+  // 依客戶公司購買的模組顯示分頁：只買社區管理就沒有班表與劃休
+  const mods = ME.company?.modules || [];
+  $('#nav [data-tab="counter"]').classList.toggle('hidden', !mods.includes('community'));
+  $('#nav [data-tab="shifts"]').classList.toggle('hidden', !mods.includes('schedule'));
+  $('#nav [data-tab="leave"]').classList.toggle('hidden', !mods.includes('schedule'));
   $('#nav').classList.remove('hidden');
   const q = new URLSearchParams(location.search);
   if (['log', 'pickup', 'list', 'visitors', 'repair'].includes(q.get('v'))) counterView = q.get('v');
-  const tab = ['counter', 'shifts', 'leave'].includes(q.get('tab')) ? q.get('tab') : 'counter';
+  const visible = $$('#nav button:not(.hidden)').map((b) => b.dataset.tab);
+  const tab = visible.includes(q.get('tab')) ? q.get('tab') : visible[0];
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
   show(tab);
 }
 
 (async () => {
-  try { await login('guard'); tabs($('#nav'), show); await start(); }
+  try {
+    await login('guard');
+    if (new URLSearchParams(location.search).get('setup')) return await renderSetupCheck();
+    tabs($('#nav'), show); await start();
+  }
   catch (e) { if (e.message !== 'redirect') $('#main').innerHTML = `<div class="card">${esc(e.message)}</div>`; }
 })();
 </script>

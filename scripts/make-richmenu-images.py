@@ -1,5 +1,5 @@
 # 把 AI 生成的圖示底圖（scripts/richmenu-src/*.jpg，2 列 x 3 欄）重新排版成 LINE 圖文選單：
-# 每格擷取圖示、縮放後放在上方，下方疊中文字，輸出 2500x843 的 assets/richmenu/*.png（< 1MB）
+# 每格擷取圖示、縮放後放在上方，下方疊中文字，輸出 2500x843 的 web/richmenu/*.png（< 1MB）
 # 用法：python3 scripts/make-richmenu-images.py
 import json, os
 from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageFilter
@@ -7,11 +7,11 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, 'scripts', 'richmenu-src')
-OUT = os.path.join(ROOT, 'assets', 'richmenu')
+OUT = os.path.join(ROOT, 'web', 'richmenu')
 FONT = os.environ.get('RICHMENU_FONT', '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc')
 W, H, GAP, PAD = 2500, 843, 18, 14
 
-spec = json.load(open(os.path.join(ROOT, 'scripts', 'richmenus.json'), encoding='utf-8'))
+spec = json.load(open(os.path.join(OUT, 'richmenus.json'), encoding='utf-8'))
 THEME = {
     'resident': dict(text=(11, 94, 46), sub=(70, 140, 100), border=(170, 215, 185)),
     'guard': dict(text=(255, 255, 255), sub=(150, 200, 170), border=None),

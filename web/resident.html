@@ -34,7 +34,7 @@ async function load() {
   if (active.length) {
     sel.innerHTML = active.map((u, i) => `<option value="${i}">${esc(u.site_name)}｜${esc(u.unit_text)}</option>`).join('');
     sel.classList.toggle('hidden', active.length < 2);
-    const want = params.get('site');
+    const want = params.get('site') || ME.entry_site?.id; // 從社區自己的帳號開啟就先顯示那個社區
     UNIT = active.find((u) => u.site_id === want) || active[0];
     sel.value = String(active.indexOf(UNIT));
     sel.onchange = () => { UNIT = active[Number(sel.value)]; syncModules(); show(currentTab); };
@@ -72,7 +72,7 @@ function renderBind() {
       <h2>住戶綁定</h2>
       <p class="${ME.state === 'rebind' ? '' : 'muted'}" id="bindMsg">${msg}</p>
       ${pend.map((u) => `<p class="tag">審核中：${esc(u.site_name)} ${esc(u.unit_text)}</p>`).join('')}
-      <label>社區代碼</label><input id="b_code" autocapitalize="characters" value="${esc(params.get('code') || '')}">
+      <label>社區代碼</label><input id="b_code" autocapitalize="characters" value="${esc(params.get('code') || ME.entry_site?.code || '')}">
       <div class="row">
         <div class="grow"><label>棟別</label><input id="b_b" value="${esc(params.get('b') || '')}"></div>
         <div class="grow"><label>戶號</label><input id="b_u" value="${esc(params.get('u') || '')}"></div>
@@ -317,6 +317,7 @@ async function renderRepair(id) {
 (async () => {
   try {
     await login('resident');
+    if (params.get('setup')) return await renderSetupCheck();
     await load();
     tabs($('#nav'), show);
     const page = params.get('page');

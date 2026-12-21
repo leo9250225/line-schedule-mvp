@@ -8,7 +8,7 @@ import { join, extname, normalize } from 'node:path';
 import { createDeps, bindResident, seedSite, enableStage2 } from './helpers.ts';
 import { handleApi } from '../supabase/functions/_shared/router.ts';
 import { runCommunityCron } from '../supabase/functions/_shared/community-cron.ts';
-import { handleWebhookEvents } from '../supabase/functions/_shared/webhook.ts';
+import { handleWebhookEvents, handleWebhookRequest } from '../supabase/functions/_shared/webhook.ts';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const WEB = join(import.meta.dirname, '..', 'web');
@@ -19,6 +19,18 @@ t.deps.config.residentLiffUrl = `${base}/resident.html`;
 t.deps.config.guardLiffUrl = `${base}/index.html`;
 t.deps.config.adminUrl = `${base}/admin.html`;
 t.deps.config.visitorPassUrl = `${base}/visitor.html`;
+t.deps.config.webhookUrl = `${base}/line-webhook`;
+
+// 開通精靈在本機：假帳號資料自動產生；「webhook 測試」真的打到本機的 /line-webhook 並驗簽章
+t.line.autoBots = true;
+t.line.onWebhookTest = async (_ch, url) => {
+  const id = new URL(url).searchParams.get('ch')!;
+  const [row] = await t.sql.query(`select bot_user_id, secret_vault_id from line_channels where id = $1`, [id]);
+  const raw = JSON.stringify({ destination: row.bot_user_id, events: [] });
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(await t.secrets.read(row.secret_vault_id)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw))).toString('base64');
+  return (await handleWebhookRequest(t.deps, { ch: id, signature: sig, raw })).status;
+};
 t.deps.now = () => new Date();
 
 // 假 LINE：推播印在終端機，也可在 /dev/line 查看
@@ -29,6 +41,7 @@ t.line.multicast = async (to, m) => { console.log('[LINE multicast]', to.length,
 
 if (process.argv.includes('--seed')) {
   const s = await seedSite(t, ['1F-1', '1F-2', '2F-1', '2F-2', '3F-1']);
+  await t.sql.query(`insert into platform_admins (line_user_id, name) values ('U_pf', '開通人員')`);
   await bindResident(t, s, 'U_r1', '1F-1', '王小明');
   await bindResident(t, s, 'U_r2', '2F-1', '李大華');
   await t.call('U_mgr', 'notice_create', { site_id: s.site.id, title: '歡迎使用 LINE 社區服務', body: '公告、包裹通知都會在這裡。\n有問題請洽管理中心。', category: 'general', pinned: true });
@@ -44,6 +57,7 @@ if (process.argv.includes('--seed')) {
   await t.call('U_cm', 'staff_invite_accept', { code: inv.code });
   await t.call('U_r1', 'repair_create', { site_id: s.site.id, unit_id: s.unit['1F-1'].id, location: '1F-1 浴室', category: 'plumbing_electric', description: '洗手台漏水' });
   console.log(`示範社區代碼 ${s.site.code}；3F-1 驗證碼 ${s.unit['3F-1'].bind_code}`);
+  console.log(`系統商   ${base}/admin.html?dev=U_pf`);
   console.log(`管委會   ${base}/admin.html?dev=U_cm`);
   console.log(`公司主管 ${base}/admin.html?dev=U_admin`);
   console.log(`總幹事   ${base}/admin.html?dev=U_mgr`);
@@ -53,7 +67,7 @@ if (process.argv.includes('--seed')) {
 
 setInterval(() => runCommunityCron(t.deps).catch(console.error), 60_000);
 
-const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', base);
@@ -73,6 +87,11 @@ createServer(async (req, res) => {
     const { user, text } = JSON.parse(await body());
     await handleWebhookEvents(t.deps, [{ type: 'message', replyToken: 'dev', source: { userId: user }, message: { type: 'text', text } }]);
     res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(t.line.sent.at(-1)));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/line-webhook') {
+    const r = await handleWebhookRequest(t.deps, { ch: url.searchParams.get('ch'), signature: req.headers['x-line-signature'] as string ?? null, raw: await body() });
+    res.writeHead(r.status).end(r.body);
     return;
   }
   if (url.pathname === '/dev/line') {

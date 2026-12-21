@@ -60,7 +60,7 @@ test('保全頁只顯示戶號與收件人姓氏', async () => {
   assert.ok(!JSON.stringify(list).includes('王小明'));
   // 別社區的保全不能用
   const other = await t.call('U_admin', 'site_create', { name: '別社區' });
-  await t.sql.query(`insert into guards (employee_no, name, site_id, line_user_id, bind_code) values ('G9','乙',$1,'U_guard2','1')`, [other.id]);
+  await t.sql.query(`insert into guards (company_id, employee_no, name, site_id, line_user_id, bind_code) values ($2,'G9','乙',$1,'U_guard2','1')`, [other.id, s.companyId]);
   await assert.rejects(t.call('U_guard2', 'parcel_counter_list', { site_id: s.site.id }), { code: 'forbidden' });
   await assert.rejects(t.call('U_guard2', 'parcel_log', { site_id: other.id, unit_id: s.unit['1F'].id, kind: 'parcel' }), /不屬於/);
   // 住戶不能登記
@@ -106,7 +106,7 @@ test('領件：住戶 QR → 保全掃描 → 簽名；紀錄完整且不能重�
 
 test('兩位保全同時領同一件：只成功一次', async () => {
   const { t, s, log } = await setup();
-  await t.sql.query(`insert into guards (employee_no, name, site_id, line_user_id, bind_code) values ('G2','阿華',$1,'U_guard_b','1')`, [s.site.id]);
+  await t.sql.query(`insert into guards (company_id, employee_no, name, site_id, line_user_id, bind_code) values ($2,'G2','阿華',$1,'U_guard_b','1')`, [s.site.id, s.companyId]);
   const a = await log('1F');
   const args = { site_id: s.site.id, parcel_ids: [a.id], picked_by_name: '王', signature: PNG };
   const results = await Promise.allSettled([t.call('U_guard', 'parcel_pickup', args), t.call('U_guard_b', 'parcel_pickup', args)]);

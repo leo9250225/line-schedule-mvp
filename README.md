@@ -1,8 +1,9 @@
 # line-schedule-mvp：保全 LINE 排班＋社區管理
 
-保全公司和社區共用同一個 LINE 官方帳號和同一套 Supabase。住戶不用下載 App，在 LINE 裡綁定戶號就能看公告、收包裹通知、出示領件 QR Code、預約訪客與公設、線上報修；保全在手機 LIFF 頁面登記包裹與訪客、掃描領件與訪客通行證。
+一套 Supabase 服務多家保全／物業公司（多租戶）。每家公司一個「公司帳號」給保全用，每個社區一個「社區帳號」給住戶、總幹事、委員用，各自是獨立的 LINE 官方帳號，密鑰存在 Supabase Vault。住戶不用下載 App，在 LINE 裡綁定戶號就能看公告、收包裹通知、出示領件 QR Code、預約訪客與公設、線上報修；保全在手機 LIFF 頁面登記包裹與訪客、掃描領件與訪客通行證。
 
 目前完成：**排班基礎骨架**＋**社區管理第一階段**（身分、住戶與戶別、住戶綁定、圖文選單切換、公告、包裹）＋**第二階段**（訪客、公設預約＋點數＋抽籤、報修＋廠商）。
+第一階段已依新版規劃書補上：**客戶公司與兩層模組開關**、**多 LINE 官方帳號**、**系統商開通精靈**、**每日額度檢查**、**保全櫃台依當天班表顯示社區**。
 第三階段（管理費、投票）還沒做。
 
 ## 檔案結構
@@ -15,6 +16,8 @@ supabase/
                                          staff_invites, notices, notice_reads, parcels；Storage bucket community
     20261222000001_community_stage2.sql  第二階段：visitors, facilities, facility_bookings, point_ledger,
                                          vendors, repair_tickets, repair_events；sites 加每月點數、報修核准門檻
+    20261223000001_multi_tenant.sql      多租戶：companies, platform_admins, line_channels；sites/guards 加 company_id
+                                         （既有資料歸到「預設公司」）；員工編號改為公司內唯一
   functions/
     api/            前端唯一入口：POST { action, idToken, ... }
     cron/           每 5 分鐘：包裹合併推播、預約公告推播、公設抽籤開獎、每月發點；
@@ -22,7 +25,9 @@ supabase/
     line-webhook/   關鍵字「包裹／報修／訪客／公設／公告／交班」用 Reply 回覆、核准按鈕 postback
     _shared/
       deps.ts             依賴介面（DB、LINE、Storage、時鐘），正式與測試各自實作
-      auth.ts             LINE ID Token 驗證、權限檢查（requireManager / requireCounter …）
+      auth.ts             LINE ID Token 驗證、權限檢查（requirePlatform / requireAdmin / requireManager / requireCounter …）
+      channels.ts         多帳號：從 Vault 讀密鑰、依社區／公司找帳號、LIFF 網址
+      platform.ts         系統商動作：客戶公司、開通精靈、額度檢查
       logic.ts            排班純邏輯：可驗證加權抽籤、綁定碼錯誤鎖定
       service.ts          排班動作：保全綁定、班表、劃休、案場、邀請總幹事
       community-logic.ts  社區純邏輯：CSV 解析、個資遮蔽、包裹合併、multicast 分批、領件 QR 簽章
@@ -38,9 +43,10 @@ web/
   index.html     保全頁（櫃台：登記／領件／待領／訪客／巡邏報修；班表；劃休）
   resident.html  住戶頁（綁定、公告、我的包裹＋領件 QR、訪客、公設、報修）
   visitor.html   訪客通行證（公開頁，不用登入；住戶用 LINE 傳連結給訪客）
-  admin.html     後台（總幹事：住戶名冊、公告、包裹、訪客、公設、報修；委員：公告、公設、報修＋大額核准；
+  admin.html     後台（系統商：客戶公司、模組、開通精靈；總幹事：住戶名冊、公告、包裹、訪客、公設、報修；委員：公告、公設、報修＋大額核准；
                  公司主管另有案場、保全、劃休、班表）
   common.js / style.css / config.js / vendor/qrcode.js
+  richmenu/      三組圖文選單圖片＋richmenus.json（開通精靈從這裡讀）
 tests/           node:test＋PGlite（WASM PostgreSQL，直接套用真的 migration）
 scripts/         圖文選單建立
 ```
@@ -61,6 +67,7 @@ npm run dev         # http://localhost:8787，含示範資料
 
 | 身分 | 網址 |
 |---|---|
+| 系統商（開通人員） | `/admin.html?dev=U_pf` |
 | 公司主管 | `/admin.html?dev=U_admin` |
 | 總幹事 | `/admin.html?dev=U_mgr` |
 | 保全 | `/index.html?dev=U_guard` |
@@ -97,6 +104,16 @@ npm run dev         # http://localhost:8787，含示範資料
 | 報修每次狀態變更推播報修人；待確認 7 天沒回應自動結案 | `repairs.test.ts` |
 | 預估費用超過門檻要委員核准才能派工 | `repairs.test.ts` |
 | 後台篩選；超過 7 天未結案標紅 | `repairs.test.ts` |
+| **多租戶／多帳號** | |
+| 公司主管只看得到、改得到自己公司的社區與保全 | `tenancy.test.ts` |
+| 兩層模組（公司買的 × 社區開的），沒開回 403；停用的公司全部擋下 | `tenancy.test.ts` |
+| 員工編號公司內唯一，從公司帳號的 LIFF 綁定就分得開 | `tenancy.test.ts` |
+| 保全櫃台依當天班表顯示社區 | `tenancy.test.ts` |
+| 系統商建客戶公司、設模組、建主管帳號；一般人不能用 | `tenancy.test.ts` |
+| 開通精靈：密鑰只存 Vault、依序檢查、全部通過才能上線；更新憑證刪除舊密鑰 | `channels.test.ts` |
+| 推播走對帳號：住戶通知用社區帳號、保全通知用公司帳號；同一人兩個身分各自收 | `channels.test.ts` |
+| webhook：未知帳號、簽章錯、destination 不符都擋下 | `channels.test.ts` |
+| 額度用到 80% 提醒升級，一個月只提醒一次 | `channels.test.ts` |
 
 ## 部署
 
@@ -114,11 +131,11 @@ npm run dev         # http://localhost:8787，含示範資料
 
    | 名稱 | 說明 |
    |---|---|
-   | `LINE_CHANNEL_ACCESS_TOKEN`、`LINE_CHANNEL_SECRET` | Messaging API channel |
-   | `LINE_LOGIN_CHANNEL_IDS` | LIFF 所在 LINE Login channel ID（逗號分隔），用來驗證 ID Token |
-   | `RESIDENT_LIFF_URL`、`GUARD_LIFF_URL`、`ADMIN_URL` | 例：`https://liff.line.me/<LIFF ID>` |
+   | `WEB_BASE_URL` | `web/` 放置的網址，開通精靈從 `<WEB_BASE_URL>/richmenu/` 讀圖文選單圖片 |
+   | `LINE_LOGIN_CHANNEL_IDS` | 後台 LIFF 所在 LINE Login channel ID（逗號分隔）；各帳號自己的 Login channel 在開通精靈填 |
+   | `ADMIN_URL` | 後台網址 |
+   | `LINE_CHANNEL_ACCESS_TOKEN`、`LINE_CHANNEL_SECRET`、`RESIDENT_LIFF_URL`、`GUARD_LIFF_URL`、`RICH_MENU_*` | **選填**，只給單一帳號／本機模式用；多帳號模式的密鑰都在 Vault |
    | `VISITOR_PASS_URL` | 訪客通行證頁的**一般網址**（不是 LIFF），例：`https://<你的網域>/visitor.html`，訪客不用登入 LINE 也能開 |
-   | `RICH_MENU_RESIDENT`、`RICH_MENU_GUARD`、`RICH_MENU_MANAGER` | `scripts/setup-richmenus.ts` 印出的 ID |
    | `PICKUP_QR_SECRET` | 領件 QR 簽章密鑰，隨機 32 字元以上 |
    | `CRON_SECRET` | cron function 呼叫密鑰 |
    | `ALLOWED_ORIGIN` | 前端網址（CORS），預設 `*` |
@@ -133,19 +150,20 @@ npm run dev         # http://localhost:8787，含示範資料
    $$);
    ```
 
-4. **前端**：`web/` 放到任何靜態主機，修改 `web/config.js` 的 `apiUrl` 與三個 LIFF ID。LIFF 要開 `openid` scope；保全頁要開「Scan QR」。
+4. **前端**：`web/` 放到任何靜態主機，修改 `web/config.js` 的 `apiUrl` 與後台 LIFF ID。各帳號的 LIFF Endpoint URL 一律寫成 `<頁面>?lid=<該 LIFF ID>`（例：`resident.html?lid=1650000001-abcd`），開通精靈會顯示正確網址；後端用 `lid` 找到帳號、用它的 Login channel 驗證 ID Token。LIFF 要開 `openid`、`profile` scope；保全頁要開「Scan QR」。
 
-5. **LINE**：Messaging API 的 webhook URL 設為 `https://<ref>.supabase.co/functions/v1/line-webhook`；圖文選單：
-   ```bash
-   node scripts/setup-richmenus.ts
-   ```
-   圖片在 `assets/richmenu/`。換圖示時把新的 AI 底圖（2 列 x 3 欄）放到 `scripts/richmenu-src/`，執行 `python3 scripts/make-richmenu-images.py`（需要 Pillow、numpy 與中文字型）重新產生。
+5. **LINE 帳號開通（系統商後台 🛰️ 系統商分頁）**：建客戶公司 → 登記帳號（channel ID、secret、access token、Login channel ID、LIFF ID；secret 與 token 直接存進 Vault，之後不再顯示）→ 依序跑精靈：
+   1. Token 有效（呼叫 bot info）　2. 確認帳號名稱　3. 設定並測試 webhook（`.../line-webhook?ch=<帳號 id>`，自動設定）
+   4. 建立圖文選單　5. 用開通專用 LINE 帳號掃 QR 開 `?setup=1`，確認 LIFF 登入與同一 Provider　6. 查方案與額度
+   全部通過（verified）才能按「上線」（live）；推播只走 live 的帳號。重發 token 後在同一頁「更新憑證」，舊密鑰從 Vault 刪除、檢查重跑。
+   Vault 需要 `supabase_vault` extension（Supabase 預設已開）。
+   單一帳號／本機模式仍可用 `node scripts/setup-richmenus.ts`。圖片在 `web/richmenu/`。換圖示時把新的 AI 底圖（2 列 x 3 欄）放到 `scripts/richmenu-src/`，執行 `python3 scripts/make-richmenu-images.py`（需要 Pillow、numpy 與中文字型）重新產生。
 
-6. **第一位公司主管**（只有這一步要手動下 SQL）：
+6. **第一位系統商人員**（只有這一步要手動下 SQL）：用 LINE 打開後台，畫面會顯示你的 LINE userId，然後
    ```sql
-   insert into guards (employee_no, name, role, bind_code) values ('A001', '主管姓名', 'admin', '123456');
+   insert into platform_admins (line_user_id, name) values ('U...', '開通人員');
    ```
-   之後用保全頁輸入員工編號 A001＋綁定碼 123456 綁定 LINE，就能進後台建案場、保全，並產生總幹事邀請碼。
+   之後在 🛰️ 系統商分頁建客戶公司、設定可用模組、建公司主管帳號（產生員工編號＋綁定碼），主管從公司帳號的保全頁綁定 LINE 即可進後台建社區、保全，並產生總幹事邀請碼。
 
 ## 流程摘要
 
@@ -154,7 +172,7 @@ npm run dev         # http://localhost:8787，含示範資料
 - **訪客**：住戶預約 → 產生一次性通行證連結，用 LINE 傳給訪客 → 訪客到櫃台出示 QR → 保全掃描登記入內並通知住戶。沒預約的訪客由保全登記，住戶在 LINE 按同意／拒絕（該戶沒人綁 LINE 時保全用對講機確認後代為同意）。離開時保全按「離開」；當天沒離開的隔天列在「交班事項」。
 - **公設**：每戶每月 1 日發點（預設 10 點，不累積）。一般公設先到先得；需審核的送總幹事核准（拒絕退點）；抽籤的時段在開始前 48 小時（可設定）以前只登記不扣點，到時由 cron 開獎，本月已中過的權重較低，種子由公設＋時段＋登記名單組成，事後可重算驗證。
 - **報修**：住戶或保全開單（可附 4 張照片）→ 總幹事派工給廠商並填預估費用（超過門檻先送委員核准）→ 處理中 → 待住戶確認 → 住戶按「已修好」並評分即結案；7 天沒回應自動結案。每一步都推播給報修人。
-- **一人多身分**：一個 LINE 帳號可以是保全、又是住戶、又是委員。身分分開存（`guards`、`memberships`），每個頁面只顯示該身分的資料；推播紀錄 `notification_log.membership_ids` 記下收件身分。圖文選單一次只能掛一組，優先順序：管理 → 保全 → 住戶。
+- **一人多身分**：一個 LINE 帳號可以是保全、又是住戶、又是委員。身分分開存（`guards`、`memberships`），每個頁面只顯示該身分的資料；推播紀錄 `notification_log.membership_ids` 記下收件身分。推播依收件身分走對應帳號（住戶、總幹事走社區帳號；保全走公司帳號），`notification_log.channel_id` 記下用哪個帳號。
 
 ## 與規劃書不同、或要注意的地方
 
@@ -164,6 +182,10 @@ npm run dev         # http://localhost:8787，含示範資料
 - 3 天催領只在台北時間早上 9 點那一輪 cron 執行，避免半夜推播。
 - 測試用的 PGlite 只有單一連線，「兩人同時領同一件」測的是交易內的狀態檢查；正式環境另有 `select … for update` 列鎖。
 - 圖文選單已全部接上功能：住戶的訪客、公設、報修直接開住戶頁對應分頁；保全的訪客與交班事項都開櫃台的訪客畫面（交班事項就在訪客清單最上面）；管理的未結報修開後台報修分頁。圖片已重新產生（拿掉「即將推出」）。
-- 第二階段 migration 還**沒有**套用到任何 Supabase 專案。
+- 第二階段與多租戶 migration 都還**沒有**套用到任何 Supabase 專案。
 - 頁面上的時間一律以台灣時間顯示，不受手機時區設定影響。
 - 抽籤公設「中籤前不扣點」：登記時只檢查點數夠不夠，開獎中籤才扣；中籤時點數已不足則視為未中。
+- 多租戶 migration 只在資料表已有資料時才建「預設公司」並把既有社區、保全歸過去；空資料庫不會多一筆公司。
+- 推播找不到 live 帳號時，退回 `LINE_CHANNEL_ACCESS_TOKEN` 那個預設帳號；兩者都沒有就略過不推（也不寫 notification_log）。
+- 額度檢查在每天早上 9 點那輪 cron 跑；額度用到 80% 推播給該社區總幹事（公司帳號則給公司主管），後台上方也會出現提醒。每月估算用量以「戶數 × 8.5 則」計算。
+- 圖文選單每個帳號各自建：社區帳號依身分掛管理版或住戶版，公司帳號掛保全版，所以「一次只能掛一組」的限制只在同一個帳號內。

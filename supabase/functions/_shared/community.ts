@@ -1,7 +1,7 @@
 // 社區管理第一階段動作：住戶綁定、戶別、公告、包裹
 import { AppError, forbidden, type Deps } from './deps.ts';
-import { myActiveUnits, optDate, optStr, requireModule, signed, str, unitSite, uploadImage, uuid, uuids } from './util.ts';
-import { type Caller, isAdmin, requireCounter, requireManager, requireSiteId, requireStaff } from './auth.ts';
+import { EFFECTIVE_MODULES_SQL, myActiveUnits, optDate, optStr, requireModule, signed, str, unitSite, uploadImage, uuid, uuids } from './util.ts';
+import { type Caller, isAdminOfSite, isCounterOf, requireCounter, requireManager, requireSiteId, requireStaff } from './auth.ts';
 import { evaluateBindAttempt, randomDigits } from './logic.ts';
 import {
   isNoticeVisible, makePickupToken, maskName, MAX_NOTICE_IMAGES, NOTICE_CATEGORIES, noticeMessage,
@@ -9,12 +9,13 @@ import {
 } from './community-logic.ts';
 import { sendMessages, siteManagerRecipients, siteResidentRecipients, unitRecipients } from './notify.ts';
 import { syncRichMenu } from './richmenu.ts';
+import { residentUrl } from './channels.ts';
 
 type Handler = (deps: Deps, caller: Caller, body: any) => Promise<unknown>;
 
 /** 推播新件／冷藏件通知給該戶 */
 async function pushParcelNotice(deps: Deps, unitId: string, parcelIds: string[], reminder = false) {
-  const { sql, config } = deps;
+  const { sql } = deps;
   const u = await unitSite(sql, unitId);
   const ps = await sql.query(`select id, kind, photo_path from parcels where id = any($1::uuid[]) order by logged_at`, [parcelIds]);
   const [{ n }] = await sql.query(`select count(*)::int as n from parcels where unit_id = $1 and status = 'waiting'`, [unitId]);
@@ -22,14 +23,14 @@ async function pushParcelNotice(deps: Deps, unitId: string, parcelIds: string[],
   const msg = parcelFlex({
     siteName: u.site_name, unitText: unitLabel(u.building, u.unit_no), count: Math.max(n, ps.length),
     kinds: ps.map((p) => p.kind), thumbUrl: (await signed(deps, thumb, 7 * 86400)) ?? undefined,
-    liffUrl: `${config.residentLiffUrl}?page=parcels&site=${u.site_id}`, reminder,
+    liffUrl: `${await residentUrl(deps, u.site_id)}?page=parcels&site=${u.site_id}`, reminder,
   });
   await sendMessages(deps, { siteId: u.site_id, kind: 'parcel', refId: parcelIds[0], recipients: await unitRecipients(sql, [unitId]), messages: [msg] });
 }
 
 /** 推播一則公告給全社區住戶（只推一次） */
 export async function pushNotice(deps: Deps, noticeId: string): Promise<boolean> {
-  const { sql, now, config } = deps;
+  const { sql, now } = deps;
   const [n] = await sql.query(
     `update notices set pushed_at = $2 where id = $1 and pushed_at is null returning id, site_id, title, category`, [noticeId, now()],
   );
@@ -37,7 +38,7 @@ export async function pushNotice(deps: Deps, noticeId: string): Promise<boolean>
   const [s] = await sql.query(`select name from sites where id = $1`, [n.site_id]);
   await sendMessages(deps, {
     siteId: n.site_id, kind: 'notice', refId: n.id, recipients: await siteResidentRecipients(sql, n.site_id),
-    messages: [noticeMessage({ siteName: s.name, title: n.title, category: n.category, liffUrl: `${config.residentLiffUrl}?page=notice&id=${n.id}` })],
+    messages: [noticeMessage({ siteName: s.name, title: n.title, category: n.category, liffUrl: `${await residentUrl(deps, n.site_id)}?page=notice&id=${n.id}` })],
   });
   return true;
 }
@@ -46,7 +47,7 @@ export async function pushNotice(deps: Deps, noticeId: string): Promise<boolean>
 export async function decideMember(deps: Deps, c: Caller, unitId: string, membershipId: string, approve: boolean) {
   const { sql } = deps;
   const u = await unitSite(sql, unitId);
-  const isManager = isAdmin(c) || c.memberships.some((m) => m.site_id === u.site_id && m.role === 'manager' && m.status === 'active');
+  const isManager = isAdminOfSite(c, u.site_id) || c.platform || c.memberships.some((m) => m.site_id === u.site_id && m.role === 'manager' && m.status === 'active');
   if (!isManager) {
     const [p] = await sql.query(
       `select 1 from unit_residents ur join memberships m on m.id = ur.membership_id
@@ -90,9 +91,9 @@ export const communityActions: Record<string, Handler> = {
   /** 住戶頁開啟時呼叫：回傳我在各社區的住戶綁定狀態 */
   async resident_me({ sql }, c) {
     const rows = await sql.query(
-      `select m.id as membership_id, m.site_id, s.name as site_name, s.modules, m.display_name, m.status as membership_status,
+      `select m.id as membership_id, m.site_id, s.name as site_name, ${EFFECTIVE_MODULES_SQL} as modules, m.display_name, m.status as membership_status,
               ur.unit_id, u.building, u.unit_no, ur.relation, ur.is_primary, ur.status
-       from memberships m join sites s on s.id = m.site_id
+       from memberships m join sites s on s.id = m.site_id join companies c on c.id = s.company_id
        left join unit_residents ur on ur.membership_id = m.id
        left join units u on u.id = ur.unit_id
        where m.line_user_id = $1 and m.role = 'resident' order by s.name, u.unit_no`,
@@ -102,7 +103,10 @@ export const communityActions: Record<string, Handler> = {
     const active = units.filter((r) => r.status === 'active' && r.membership_status === 'active');
     // 曾經綁定、但已遷出或被移除 → 請重新綁定
     const state = active.length ? 'active' : units.some((r) => r.status === 'pending') ? 'pending' : rows.length ? 'rebind' : 'unbound';
-    return { state, units };
+    // 從某社區自己官方帳號的 LIFF 進來：預設顯示那個社區，綁定頁直接帶入社區代碼
+    const entry = c.channel?.kind === 'community' && c.channel.site_id
+      ? (await sql.query(`select id, name, code from sites where id = $1`, [c.channel.site_id]))[0] ?? null : null;
+    return { state, units, entry_site: entry };
   },
 
   /** 住戶輸入社區代碼＋戶號＋驗證碼綁定 */
@@ -116,6 +120,7 @@ export const communityActions: Record<string, Handler> = {
     const relation = RELATIONS.includes(b.relation) ? b.relation : 'family';
     const [site] = await sql.query(`select id, name, modules from sites where code = $1`, [code]);
     if (!site || !site.modules.includes('residents')) throw new AppError('not_found', '查無此社區代碼');
+    await requireModule(sql, site.id, 'residents'); // 客戶公司也要有買社區管理
 
     const out = await sql.tx(async (tx) => {
       const [u] = await tx.query(`select * from units where site_id = $1 and building = $2 and unit_no = $3 for update`, [site.id, building, unitNo]);
@@ -173,7 +178,7 @@ export const communityActions: Record<string, Handler> = {
   /** 待審核住戶（總幹事看全社區；主要住戶看自己那戶） */
   async member_pending_list({ sql }, c, b) {
     const siteId = requireSiteId(b);
-    const isManager = isAdmin(c) || c.memberships.some((m) => m.site_id === siteId && m.role === 'manager' && m.status === 'active');
+    const isManager = isAdminOfSite(c, siteId) || c.platform || c.memberships.some((m) => m.site_id === siteId && m.role === 'manager' && m.status === 'active');
     return sql.query(
       `select ur.unit_id, ur.membership_id, ur.relation, ur.created_at, m.display_name, m.phone, u.building, u.unit_no
        from unit_residents ur join memberships m on m.id = ur.membership_id join units u on u.id = ur.unit_id
@@ -277,9 +282,11 @@ export const communityActions: Record<string, Handler> = {
   },
 
   /** 列印「LINE 綁定通知單」用的資料 */
-  async bind_sheet({ sql, config }, c, b) {
+  async bind_sheet(deps, c, b) {
+    const { sql } = deps;
     const siteId = requireSiteId(b);
     requireManager(c, siteId);
+    const base = await residentUrl(deps, siteId); // 社區自己官方帳號的 LIFF（bot link：開啟時順便加好友）
     const [s] = await sql.query(`select name, code from sites where id = $1`, [siteId]);
     const ids: string[] | null = Array.isArray(b.unit_ids) && b.unit_ids.length ? b.unit_ids : null;
     const units = await sql.query(
@@ -290,7 +297,7 @@ export const communityActions: Record<string, Handler> = {
       site_name: s.name, site_code: s.code,
       sheets: units.map((u) => ({
         unit_text: unitLabel(u.building, u.unit_no), bind_code: u.bind_code,
-        url: `${config.residentLiffUrl}?page=bind&code=${encodeURIComponent(s.code)}&b=${encodeURIComponent(u.building)}&u=${encodeURIComponent(u.unit_no)}`,
+        url: `${base}?page=bind&code=${encodeURIComponent(s.code)}&b=${encodeURIComponent(u.building)}&u=${encodeURIComponent(u.unit_no)}`,
       })),
     };
   },
@@ -302,7 +309,7 @@ export const communityActions: Record<string, Handler> = {
     const { sql, now } = deps;
     const siteId = requireSiteId(b);
     const units = await myActiveUnits(sql, c, siteId);
-    const staff = isAdmin(c) || c.memberships.some((m) => m.site_id === siteId && m.status === 'active' && m.role !== 'resident') || c.guard?.site_id === siteId;
+    const staff = isAdminOfSite(c, siteId) || c.platform || c.memberships.some((m) => m.site_id === siteId && m.status === 'active' && m.role !== 'resident') || isCounterOf(c, siteId);
     if (!units.length && !staff) throw forbidden();
     await requireModule(sql, siteId, 'notices');
     const rows = await sql.query(
@@ -321,7 +328,7 @@ export const communityActions: Record<string, Handler> = {
     const [n] = await sql.query(`select * from notices where id = $1`, [uuid(b.id)]);
     if (!n) throw new AppError('not_found', '找不到公告');
     const units = await myActiveUnits(sql, c, n.site_id);
-    const staff = isAdmin(c) || c.memberships.some((m) => m.site_id === n.site_id && m.status === 'active' && m.role !== 'resident') || c.guard?.site_id === n.site_id;
+    const staff = isAdminOfSite(c, n.site_id) || c.platform || c.memberships.some((m) => m.site_id === n.site_id && m.status === 'active' && m.role !== 'resident') || isCounterOf(c, n.site_id);
     if (!units.length && !staff) throw forbidden();
     if (!staff && !isNoticeVisible(n, now())) throw new AppError('not_found', '公告已下架');
     for (const u of units) {

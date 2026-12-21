@@ -1,6 +1,6 @@
 // 社區管理第二階段：訪客、公設預約（點數、抽籤）、報修與廠商
 import { AppError, forbidden, type Deps, type Sql } from './deps.ts';
-import { type Caller, isAdmin, requireCounter, requireManager, requireSiteId, requireStaff } from './auth.ts';
+import { type Caller, isAdminOfSite, isCounterOf, requireCounter, requireManager, requireSiteId, requireStaff } from './auth.ts';
 import { weightedDraw } from './logic.ts';
 import {
   findSlot, localInfo, monthKey, needsCommittee, canManagerMove, randomToken, REPAIR_AUTO_CLOSE_DAYS, REPAIR_CATEGORIES,
@@ -17,7 +17,7 @@ const int = (v: unknown, name: string, min: number, max: number): number => {
   return n;
 };
 const isManagerOf = (c: Caller, siteId: string) =>
-  isAdmin(c) || c.memberships.some((m) => m.site_id === siteId && m.role === 'manager' && m.status === 'active');
+  isAdminOfSite(c, siteId) || c.platform || c.memberships.some((m) => m.site_id === siteId && m.role === 'manager' && m.status === 'active');
 const committeeOf = (c: Caller, siteId: string) =>
   c.memberships.find((m) => m.site_id === siteId && m.role === 'committee' && m.status === 'active');
 
@@ -379,7 +379,7 @@ const facilityActions: Record<string, Handler> = {
     const { sql, now, config } = deps;
     const siteId = requireSiteId(b);
     const units = await myActiveUnits(sql, c, siteId);
-    const staff = isManagerOf(c, siteId) || !!committeeOf(c, siteId) || c.guard?.site_id === siteId;
+    const staff = isManagerOf(c, siteId) || !!committeeOf(c, siteId) || isCounterOf(c, siteId);
     if (!units.length && !staff) throw forbidden();
     await requireModule(sql, siteId, 'facilities');
     const list = await sql.query(`select ${FACILITY_FIELDS} from facilities where site_id = $1 and (active or $2) order by name`, [siteId, isManagerOf(c, siteId)]);
@@ -430,7 +430,7 @@ const facilityActions: Record<string, Handler> = {
     const { sql, now, config } = deps;
     const f = await loadFacility(sql, b.facility_id);
     const units = await myActiveUnits(sql, c, f.site_id);
-    if (!units.length && !isManagerOf(c, f.site_id) && c.guard?.site_id !== f.site_id) throw forbidden();
+    if (!units.length && !isManagerOf(c, f.site_id) && !isCounterOf(c, f.site_id)) throw forbidden();
     const date = typeof b.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? b.date : localInfo(now(), config.timeZone).date;
     const slots = slotsForDate(f, date, config.timeZone);
     if (!slots.length) return { date, slots: [] };

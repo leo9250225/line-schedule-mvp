@@ -24,11 +24,29 @@ export const optDate = (v: unknown): Date | null => {
   return d;
 };
 
+/** 社區細項模組對應的客戶公司授權：schedule → schedule，其餘（住戶、公告、包裹…）→ community */
+export const licenseOf = (mod: string) => (mod === 'schedule' ? 'schedule' : 'community');
+
+/**
+ * 兩層開關：客戶公司買了（companies.modules）且社區開了（sites.modules），沒開就 403。
+ */
 export async function requireModule(sql: Sql, siteId: string, mod: string) {
-  const [s] = await sql.query(`select modules from sites where id = $1`, [siteId]);
+  const [s] = await sql.query(
+    `select s.modules, c.modules as company_modules, c.active from sites s join companies c on c.id = s.company_id where s.id = $1`, [siteId],
+  );
   if (!s) throw new AppError('not_found', '找不到社區');
-  if (!s.modules.includes(mod)) throw new AppError('module_off', '這個社區尚未開啟此功能');
+  if (!s.active || !s.company_modules.includes(licenseOf(mod))) throw new AppError('module_off', '貴公司尚未購買此功能', 403);
+  if (!s.modules.includes(mod)) throw new AppError('module_off', '這個社區尚未開啟此功能', 403);
 }
+
+/** 只檢查客戶公司授權（排班等公司層級功能） */
+export async function requireCompanyModule(sql: Sql, companyId: string, license: 'schedule' | 'community') {
+  const [c] = await sql.query(`select modules, active from companies where id = $1`, [companyId]);
+  if (!c || !c.active || !c.modules.includes(license)) throw new AppError('module_off', '貴公司尚未購買此功能', 403);
+}
+
+/** 社區實際可用的模組（兩層交集），給前端隱藏分頁與選單用 */
+export const EFFECTIVE_MODULES_SQL = `array(select m from unnest(s.modules) m where c.active and (case when m = 'schedule' then 'schedule' else 'community' end) = any(c.modules))`;
 
 /** 呼叫者在某社區「已核准」的戶（住戶身分） */
 export async function myActiveUnits(sql: Sql, c: Caller, siteId?: string): Promise<{ unit_id: string; site_id: string; membership_id: string }[]> {

@@ -1,5 +1,5 @@
 {
-  "_說明": "三組圖文選單（2500x843，2 列 x 3 欄）。圖片在 assets/richmenu/（由 scripts/make-richmenu-images.py 從 scripts/richmenu-src/ 產生），scripts/setup-richmenus.ts 建立選單並上傳。URL 會以環境變數替換。",
+  "_說明": "三組圖文選單（2500x843，2 列 x 3 欄）。圖片與本檔放在 web/richmenu/（前端主機一起上線，開通精靈從這裡讀）。圖片由 scripts/make-richmenu-images.py 從 scripts/richmenu-src/ 產生。社區帳號建 resident、manager 兩組，客戶公司員工帳號建 guard 一組；網址中的 {RESIDENT_LIFF_URL} 等由系統依帳號替換。",
   "resident": {
     "name": "住戶", "chatBarText": "住戶服務",
     "buttons": [

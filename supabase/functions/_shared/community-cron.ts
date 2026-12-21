@@ -6,6 +6,8 @@ import { pushNotice } from './community.ts';
 import { sendMessages, unitRecipients } from './notify.ts';
 import { parcelFlex, unitLabel } from './community-logic.ts';
 import { autoCloseRepairs, drawLotteries, grantMonthlyPoints, purgeVisitorPii } from './community2.ts';
+import { residentUrl } from './channels.ts';
+import { checkQuotas } from './platform.ts';
 
 /** 包裹合併推播：同一戶尚未通知的件，最早一件滿 5 分鐘就整戶推一則 */
 export async function notifyParcels(deps: Deps): Promise<number> {
@@ -41,7 +43,7 @@ export async function remindParcels(deps: Deps): Promise<number> {
 }
 
 async function pushUnitParcels(deps: Deps, unitId: string, ids: string[], reminder: boolean) {
-  const { sql, config } = deps;
+  const { sql } = deps;
   const [u] = await sql.query(`select u.site_id, u.building, u.unit_no, s.name as site_name from units u join sites s on s.id = u.site_id where u.id = $1`, [unitId]);
   const ps = await sql.query(`select kind, photo_path from parcels where id = any($1::uuid[]) order by logged_at`, [ids]);
   const [{ n }] = await sql.query(`select count(*)::int as n from parcels where unit_id = $1 and status = 'waiting'`, [unitId]);
@@ -49,7 +51,7 @@ async function pushUnitParcels(deps: Deps, unitId: string, ids: string[], remind
   const msg = parcelFlex({
     siteName: u.site_name, unitText: unitLabel(u.building, u.unit_no), count: reminder ? ids.length : n, kinds: ps.map((p) => p.kind),
     thumbUrl: thumb ? await deps.storage.signedUrl(thumb, 7 * 86400) : undefined,
-    liffUrl: `${config.residentLiffUrl}?page=parcels&site=${u.site_id}`, reminder,
+    liffUrl: `${await residentUrl(deps, u.site_id)}?page=parcels&site=${u.site_id}`, reminder,
   });
   await sendMessages(deps, { siteId: u.site_id, kind: 'parcel', refId: ids[0], recipients: await unitRecipients(sql, [unitId]), messages: [msg] });
 }
@@ -77,6 +79,7 @@ export async function runCommunityCron(deps: Deps) {
   if (hour === 9) {
     result.parcel_reminders = await remindParcels(deps);
     result.repairs_auto_closed = await autoCloseRepairs(deps);
+    result.quota_checked = await checkQuotas(deps); // 每個官方帳號一天查一次當月則數，到 80% 提醒
   }
   if (hour === 3) result.visitors_purged = await purgeVisitorPii(deps);
   return result;

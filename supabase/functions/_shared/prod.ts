@@ -1,7 +1,7 @@
 // 正式環境（Supabase Edge Function / Deno）的依賴實作
 // deno-lint-ignore-file no-explicit-any
 import postgres from 'npm:postgres@3.4.5';
-import type { Config, Deps, Line, LineMessage, Sql, Storage } from './deps.ts';
+import type { Assets, Config, Deps, Line, LineMessage, Secrets, Sql, Storage } from './deps.ts';
 import { devVerifier, lineVerifier } from './auth.ts';
 
 declare const Deno: { env: { get(k: string): string | undefined } };
@@ -24,19 +24,69 @@ export function prodSql(): Sql {
 }
 
 export function lineClient(token: string): Line {
-  const call = async (path: string, body: unknown, method = 'POST') => {
-    const res = await fetch(`https://api.line.me/v2/bot/${path}`, {
+  const call = async (path: string, body: unknown, method = 'POST', host = 'api.line.me') => {
+    const res = await fetch(`https://${host}/v2/bot/${path}`, {
       method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`LINE ${path} ${res.status}: ${await res.text()}`);
+    const text = await res.text();
+    return text ? JSON.parse(text) : {};
   };
   return {
-    push: (to: string, messages: LineMessage[]) => call('message/push', { to, messages }),
-    multicast: (to: string[], messages: LineMessage[]) => call('message/multicast', { to, messages }),
-    reply: (replyToken: string, messages: LineMessage[]) => call('message/reply', { replyToken, messages }),
-    linkRichMenu: (u: string, id: string) => call(`user/${u}/richmenu/${id}`, undefined),
-    unlinkRichMenu: (u: string) => call(`user/${u}/richmenu`, undefined, 'DELETE'),
+    push: async (to: string, messages: LineMessage[]) => { await call('message/push', { to, messages }); },
+    multicast: async (to: string[], messages: LineMessage[]) => { await call('message/multicast', { to, messages }); },
+    reply: async (replyToken: string, messages: LineMessage[]) => { await call('message/reply', { replyToken, messages }); },
+    linkRichMenu: async (u: string, id: string) => { await call(`user/${u}/richmenu/${id}`, undefined); },
+    unlinkRichMenu: async (u: string) => { await call(`user/${u}/richmenu`, undefined, 'DELETE'); },
+    getBotInfo: async () => {
+      const j = await call('info', undefined, 'GET');
+      return { userId: j.userId, basicId: j.basicId, displayName: j.displayName };
+    },
+    setWebhookEndpoint: async (endpoint: string) => { await call('channel/webhook/endpoint', { endpoint }, 'PUT'); },
+    testWebhook: async (endpoint: string) => call('channel/webhook/test', { endpoint }),
+    createRichMenu: async (body: unknown) => (await call('richmenu', body)).richMenuId,
+    uploadRichMenuImage: async (id: string, bytes: Uint8Array, contentType: string) => {
+      const res = await fetch(`https://api-data.line.me/v2/bot/richmenu/${id}/content`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType }, body: bytes as BodyInit,
+      });
+      if (!res.ok) throw new Error(`LINE 圖文選單圖片 ${res.status}: ${await res.text()}`);
+    },
+    setDefaultRichMenu: async (id: string) => { await call(`user/all/richmenu/${id}`, undefined); },
+    deleteRichMenu: async (id: string) => { await call(`richmenu/${id}`, undefined, 'DELETE'); },
+    getQuota: async () => {
+      const j = await call('message/quota', undefined, 'GET');
+      return { type: j.type, value: j.value };
+    },
+    getConsumption: async () => (await call('message/quota/consumption', undefined, 'GET')).totalUsage ?? 0,
+  };
+}
+
+/** Supabase Vault：用 service role（SUPABASE_DB_URL 的 postgres 角色）存取 */
+export function vaultSecrets(sql: Sql): Secrets {
+  return {
+    async create(value, name) {
+      const [r] = await sql.query(`select vault.create_secret($1, $2) as id`, [value, name]);
+      return r.id;
+    },
+    async read(id) {
+      const [r] = await sql.query(`select decrypted_secret from vault.decrypted_secrets where id = $1`, [id]);
+      if (!r) throw new Error(`Vault 找不到密鑰 ${id}`);
+      return r.decrypted_secret;
+    },
+    async remove(id) { await sql.query(`delete from vault.secrets where id = $1`, [id]); },
+  };
+}
+
+/** 靜態檔從前端主機抓（web/richmenu/…） */
+export function webAssets(base: string): Assets {
+  return {
+    async get(path) {
+      if (!base) throw new Error('缺少環境變數 WEB_BASE_URL（前端網址），開通精靈要從這裡讀圖文選單圖片');
+      const res = await fetch(`${base.replace(/\/$/, '')}/${path}`);
+      if (!res.ok) throw new Error(`讀取 ${path} 失敗 ${res.status}`);
+      return { bytes: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get('content-type') ?? 'application/octet-stream' };
+    },
   };
 }
 
@@ -63,6 +113,7 @@ export function prodConfig(): Config {
     guardLiffUrl: env('GUARD_LIFF_URL', ''),
     adminUrl: env('ADMIN_URL', ''),
     visitorPassUrl: env('VISITOR_PASS_URL', ''),
+    webhookUrl: `${env('SUPABASE_URL')}/functions/v1/line-webhook`,
     richMenus: { resident: Deno.env.get('RICH_MENU_RESIDENT'), guard: Deno.env.get('RICH_MENU_GUARD'), manager: Deno.env.get('RICH_MENU_MANAGER') },
     qrSecret: env('PICKUP_QR_SECRET'),
     timeZone: env('TZ_NAME', 'Asia/Taipei'),
@@ -71,9 +122,14 @@ export function prodConfig(): Config {
 
 export function prodDeps(): Deps {
   const channels = env('LINE_LOGIN_CHANNEL_IDS', '').split(',').map((s) => s.trim()).filter(Boolean);
+  const sql = prodSql();
+  const defaultToken = Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN'); // 只留作本機開發／單一帳號模式
   return {
-    sql: prodSql(),
-    line: lineClient(env('LINE_CHANNEL_ACCESS_TOKEN')),
+    sql,
+    line: defaultToken ? lineClient(defaultToken) : null,
+    lineFactory: (token) => lineClient(token),
+    secrets: vaultSecrets(sql),
+    assets: webAssets(env('WEB_BASE_URL', '')),
     storage: supabaseStorage(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY')),
     now: () => new Date(),
     verifyIdToken: Deno.env.get('DEV_AUTH') === '1' ? devVerifier() : lineVerifier(channels),

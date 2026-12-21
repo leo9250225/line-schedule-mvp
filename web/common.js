@@ -2,6 +2,13 @@
 const CFG = window.APP_CONFIG;
 let ID_TOKEN = null;
 
+/**
+ * 每個社區、每家客戶公司各有自己的官方帳號與 LIFF。LIFF 的 Endpoint URL 設成「頁面網址?lid=<LIFF ID>」，
+ * 頁面就知道自己從哪個帳號打開；後端再用該帳號的 LINE Login channel 驗證 ID Token。
+ * 沒有 lid（後台、本機開發）時用 config.js 的預設 LIFF。
+ */
+const ENTRY_LIFF = new URLSearchParams(location.search).get('lid') || null;
+
 async function login(kind) {
   const dev = new URLSearchParams(location.search).get('dev');
   if (CFG.dev) {
@@ -14,13 +21,15 @@ async function login(kind) {
     s.onload = ok; s.onerror = fail;
     document.head.appendChild(s);
   });
-  await liff.init({ liffId: CFG.liffId[kind] });
+  await liff.init({ liffId: ENTRY_LIFF || CFG.liffId[kind] });
   if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); throw new Error('redirect'); }
   ID_TOKEN = liff.getIDToken();
 }
 
 async function api(action, body = {}) {
-  const res = await fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, action, idToken: ID_TOKEN }) });
+  const payload = { ...body, action, idToken: ID_TOKEN };
+  if (ENTRY_LIFF) payload.entry_liff = ENTRY_LIFF;
+  const res = await fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const j = await res.json().catch(() => ({ ok: false, message: '連線失敗' }));
   if (!j.ok) {
     if (res.status === 401 && !CFG.dev && window.liff) { liff.logout(); location.reload(); }
@@ -117,4 +126,12 @@ async function scanQr() {
     return r.value;
   }
   return prompt('請貼上 QR Code 內容');
+}
+
+/** 開通精靈的 LIFF 檢查：開通人員用手機掃精靈上的 QR（網址帶 setup=1），住戶頁與保全頁都適用 */
+async function renderSetupCheck() {
+  const r = await api('channel_setup_liff_check');
+  $('#main').innerHTML = `<div class="card center"><h2>${r.ok ? '✅ LIFF 檢查通過' : '⚠️ 登入成功，但 Provider 檢查沒過'}</h2>
+    <p>${esc(r.channel_name || '')}</p>
+    <p class="muted">${r.ok ? '回到後台開通精靈，按「重新整理」即可看到結果。' : esc(r.checks.provider.reason)}</p></div>`;
 }
