@@ -43,6 +43,8 @@ async function parcelReply(deps: Deps, userId: string): Promise<LineMessage[]> {
 }
 
 const HELP = '請使用下方選單操作：\n・公告、我的包裹、領件 QR Code 都在「住戶頁」\n・輸入「包裹」可查詢待領件數';
+/** 圖文選單上尚未開放的功能 */
+const COMING_SOON: Record<string, string> = { '訪客': '訪客預約', '公設': '公設預約', '報修': '線上報修', '交班': '交班事項' };
 
 export async function handleWebhookEvents(deps: Deps, events: any[]): Promise<void> {
   for (const ev of events) {
@@ -52,6 +54,7 @@ export async function handleWebhookEvents(deps: Deps, events: any[]): Promise<vo
       if (ev.type === 'message' && ev.message?.type === 'text') {
         const text = String(ev.message.text).trim();
         if (text === '包裹') await deps.line.reply(ev.replyToken, await parcelReply(deps, userId));
+        else if (Object.hasOwn(COMING_SOON, text)) await deps.line.reply(ev.replyToken, [{ type: 'text', text: `「${COMING_SOON[text]}」即將推出，敬請期待！目前請洽管理中心。` }]);
         else await deps.line.reply(ev.replyToken, [{ type: 'text', text: HELP }]);
       } else if (ev.type === 'postback') {
         const p = new URLSearchParams(ev.postback?.data ?? '');

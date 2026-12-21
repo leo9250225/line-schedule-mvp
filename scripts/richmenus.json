@@ -1,5 +1,5 @@
 {
-  "_說明": "三組圖文選單（2500x843，2 列 x 3 欄）。圖片尚未製作，先用 scripts/setup-richmenus.ts 建立選單與動作，再上傳圖片。URL 會以環境變數替換。",
+  "_說明": "三組圖文選單（2500x843，2 列 x 3 欄）。圖片在 assets/richmenu/（由 scripts/make-richmenu-images.py 從 scripts/richmenu-src/ 產生），scripts/setup-richmenus.ts 建立選單並上傳。URL 會以環境變數替換。",
   "resident": {
     "name": "住戶", "chatBarText": "住戶服務",
     "buttons": [

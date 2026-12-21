@@ -114,8 +114,9 @@ npm run dev         # http://localhost:8787，含示範資料
 
 5. **LINE**：Messaging API 的 webhook URL 設為 `https://<ref>.supabase.co/functions/v1/line-webhook`；圖文選單：
    ```bash
-   node scripts/setup-richmenus.ts ./richmenu-images
+   node scripts/setup-richmenus.ts
    ```
+   圖片在 `assets/richmenu/`。換圖示時把新的 AI 底圖（2 列 x 3 欄）放到 `scripts/richmenu-src/`，執行 `python3 scripts/make-richmenu-images.py`（需要 Pillow、numpy 與中文字型）重新產生。
 
 6. **第一位公司主管**（只有這一步要手動下 SQL）：
    ```sql
@@ -136,4 +137,4 @@ npm run dev         # http://localhost:8787，含示範資料
 - 公告下架不需要排程：查詢時依 `expire_at` 過濾，時間到就自動隱藏。
 - 3 天催領只在台北時間早上 9 點那一輪 cron 執行，避免半夜推播。
 - 測試用的 PGlite 只有單一連線，「兩人同時領同一件」測的是交易內的狀態檢查；正式環境另有 `select … for update` 列鎖。
-- 圖文選單圖片尚未製作（見 `scripts/richmenus.json`）。
+- 圖文選單上的訪客、公設、報修、交班按鈕目前回覆「即將推出」，第二階段再接上功能。

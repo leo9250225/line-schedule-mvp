@@ -1,12 +1,12 @@
 // 建立三組圖文選單並上傳圖片，印出 RICH_MENU_* 環境變數。
 // 用法：LINE_CHANNEL_ACCESS_TOKEN=... RESIDENT_LIFF_URL=... GUARD_LIFF_URL=... ADMIN_LIFF_URL=... \
-//       node scripts/setup-richmenus.ts [圖片資料夾，內含 resident.png guard.png manager.png]
+//       node scripts/setup-richmenus.ts [圖片資料夾，預設 assets/richmenu，內含 resident.png guard.png manager.png]
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
 if (!token) throw new Error('請設定 LINE_CHANNEL_ACCESS_TOKEN');
-const imgDir = process.argv[2];
+const imgDir = process.argv[2] ?? join(import.meta.dirname, '..', 'assets', 'richmenu');
 const spec = JSON.parse(readFileSync(join(import.meta.dirname, 'richmenus.json'), 'utf8'));
 const fill = (s: string) => s.replace(/\{(\w+)\}/g, (_, k) => process.env[k] ?? `{${k}}`);
 
