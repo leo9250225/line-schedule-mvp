@@ -1,0 +1,9 @@
+# LIFF 與 LINE webhook 用自己的驗證（ID Token / 簽章），不走 Supabase JWT
+[functions.api]
+verify_jwt = false
+
+[functions.line-webhook]
+verify_jwt = false
+
+[functions.cron]
+verify_jwt = false

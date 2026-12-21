@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>保全</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>🛡️ 保全</h1><span id="who" class="muted" style="color:#fff"></span></header>
+<nav class="tabs hidden" id="nav">
+  <button data-tab="counter" class="on">🏢 櫃台</button>
+  <button data-tab="shifts">📅 班表</button>
+  <button data-tab="leave">🌴 劃休</button>
+</nav>
+<main id="main"><div class="card center muted">載入中…</div></main>
+
+<script src="config.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="common.js"></script>
+<script>
+let ME = null, SITE = null, UNITS = [];
+
+function renderGuardBind() {
+  $('#main').innerHTML = `<div class="card">
+    <h2>保全綁定</h2><p class="muted">請輸入員工編號與主管給的 6 位綁定碼。</p>
+    <label>員工編號</label><input id="g_no">
+    <label>綁定碼</label><input id="g_code" inputmode="numeric">
+    <button class="btn block" id="g_go">綁定</button></div>`;
+  $('#g_go').onclick = (e) => run(e.target, async () => {
+    await api('guard_bind', { employee_no: $('#g_no').value, bind_code: $('#g_code').value });
+    toast('綁定完成'); start();
+  });
+}
+
+// ================= 櫃台 =================
+let counterView = 'log';
+async function renderCounter() {
+  if (!SITE) { $('#main').innerHTML = '<div class="card">尚未派駐社區，請洽主管。</div>'; return; }
+  if (!SITE.modules.includes('parcels')) { $('#main').innerHTML = '<div class="card">這個社區尚未開啟包裹功能。</div>'; return; }
+  if (!UNITS.length) UNITS = await api('unit_options', { site_id: SITE.id });
+  $('#main').innerHTML = `
+    <div class="row noprint" style="margin-bottom:12px">
+      <button class="btn ${counterView === 'log' ? '' : 'sub'} grow" data-v="log">📥 登記</button>
+      <button class="btn ${counterView === 'pickup' ? '' : 'sub'} grow" data-v="pickup">✍️ 領件</button>
+      <button class="btn ${counterView === 'list' ? '' : 'sub'} grow" data-v="list">📋 待領</button>
+    </div><div id="cv"></div>`;
+  $$('[data-v]').forEach((b) => b.onclick = () => { counterView = b.dataset.v; renderCounter(); });
+  ({ log: viewLog, pickup: viewPickup, list: viewList })[counterView]();
+}
+
+const unitOptions = () => '<option value="">請選擇</option>' + UNITS.map((u) => `<option value="${u.id}">${esc(u.building ? u.building + ' ' : '')}${esc(u.unit_no)}</option>`).join('');
+
+function viewLog() {
+  $('#cv').innerHTML = `<div class="card">
+    <label>戶號（可輸入關鍵字篩選）</label>
+    <input id="p_filter" placeholder="例：12F">
+    <select id="p_unit" style="margin-top:6px">${unitOptions()}</select>
+    <label>類型</label>
+    <div class="row" id="p_kind">${Object.entries(KIND).map(([k, v], i) => `<label class="row" style="margin:0;color:#111"><input type="radio" name="kind" value="${k}" ${i ? '' : 'checked'}> ${v}</label>`).join('')}</div>
+    <label>方向</label>
+    <select id="p_dir"><option value="in">代收（給住戶）</option><option value="deposit">住戶寄放（他人來領）</option></select>
+    <div class="row"><div class="grow"><label>物流商</label><input id="p_carrier" list="carriers"></div>
+      <div class="grow"><label>存放位置</label><input id="p_loc" placeholder="例：A 櫃"></div></div>
+    <datalist id="carriers"><option>黑貓</option><option>新竹物流</option><option>郵局</option><option>蝦皮</option><option>嘉里大榮</option><option>順豐</option></datalist>
+    <label>收件人姓名</label><input id="p_name">
+    <label>照片</label><input id="p_photo" type="file" accept="image/*" capture="environment">
+    <label>備註</label><input id="p_note">
+    <button class="btn block" id="p_go">登記</button></div>`;
+  $('#p_filter').oninput = () => {
+    const q = $('#p_filter').value.trim().toLowerCase();
+    const hit = UNITS.filter((u) => `${u.building}${u.unit_no}`.toLowerCase().includes(q));
+    if (hit.length === 1) $('#p_unit').value = hit[0].id;
+  };
+  $('#p_go').onclick = (e) => run(e.target, async () => {
+    if (!$('#p_unit').value) throw new Error('請選擇戶號');
+    const f = $('#p_photo').files[0];
+    await api('parcel_log', {
+      site_id: SITE.id, unit_id: $('#p_unit').value, kind: $('input[name=kind]:checked').value, direction: $('#p_dir').value,
+      carrier: $('#p_carrier').value, location: $('#p_loc').value, recipient_name: $('#p_name').value, note: $('#p_note').value,
+      photo: f ? await fileToDataUrl(f) : undefined,
+    });
+    toast('已登記，5 分鐘內同戶會合併通知');
+    ['#p_filter', '#p_name', '#p_note', '#p_photo'].forEach((s) => $(s).value = '');
+    $('#p_unit').value = '';
+  });
+}
+
+async function viewList() {
+  const list = await api('parcel_counter_list', { site_id: SITE.id });
+  $('#cv').innerHTML = `<div class="card"><h2>待領 ${list.length} 件</h2><table>
+    <tr><th>戶號</th><th>收件人</th><th>類型</th><th>位置</th><th>天數</th></tr>
+    ${list.map((p) => `<tr><td>${esc(p.unit_text)}</td><td>${esc(p.recipient)}</td><td>${KIND[p.kind]}${p.direction === 'deposit' ? '（寄放）' : ''}</td><td>${esc(p.location || '')}</td>
+      <td>${p.days >= 7 ? `<b style="color:var(--red)">${p.days}</b>` : p.days}</td></tr>`).join('')}
+  </table></div>`;
+}
+
+function viewPickup() {
+  $('#cv').innerHTML = `<div class="card">
+    <button class="btn block" id="k_scan">📷 掃描住戶領件 QR Code</button>
+    <p class="center muted">或手動選戶號</p>
+    <select id="k_unit">${unitOptions()}</select>
+  </div><div id="k_list"></div>`;
+  $('#k_scan').onclick = (e) => run(e.target, async () => {
+    const token = await scanQr();
+    if (token) showPickup(await api('parcel_lookup_qr', { site_id: SITE.id, token }));
+  });
+  $('#k_unit').onchange = () => $('#k_unit').value && run(null, async () => showPickup(await api('parcel_unit_waiting', { site_id: SITE.id, unit_id: $('#k_unit').value })));
+}
+
+function showPickup(r) {
+  if (!r.parcels.length) { $('#k_list').innerHTML = `<div class="card">${esc(r.unit_text)} 沒有待領件。</div>`; return; }
+  $('#k_list').innerHTML = `<div class="card"><h2>${esc(r.unit_text)} 待領 ${r.parcels.length} 件</h2>
+    ${r.parcels.map((p) => `<label class="row" style="color:#111"><input type="checkbox" class="k_pick" value="${p.id}" checked>
+      ${KIND[p.kind]} ${esc(p.carrier || '')} ${esc(p.recipient)} <span class="muted">${esc(p.location || '')}｜${fmtTime(p.logged_at)}</span></label>`).join('')}
+    <label>領取人</label><input id="k_name">
+    <label>請住戶簽名</label><canvas class="sign" id="k_sign"></canvas>
+    <div class="row"><button class="btn sub sm" id="k_clear">清除簽名</button></div>
+    <button class="btn block" id="k_go">確認領取</button></div>`;
+  const pad = signaturePad($('#k_sign'));
+  $('#k_clear').onclick = () => pad.clear();
+  $('#k_go').onclick = (e) => run(e.target, async () => {
+    const ids = $$('.k_pick:checked').map((x) => x.value);
+    if (!ids.length) throw new Error('請勾選要領取的件');
+    if (pad.isEmpty()) throw new Error('請簽名');
+    const res = await api('parcel_pickup', { site_id: SITE.id, parcel_ids: ids, picked_by_name: $('#k_name').value, signature: pad.toDataUrl() });
+    toast(`已領取 ${res.picked} 件`);
+    $('#k_list').innerHTML = '';
+    $('#k_unit').value = '';
+  });
+}
+
+// ================= 班表、劃休 =================
+async function renderShifts() {
+  const today = new Date().toISOString().slice(0, 10);
+  const end = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const list = await api('my_shifts', { from: today, to: end });
+  $('#main').innerHTML = `<div class="card list"><h2>未來 30 天班表</h2>${list.length ? list.map((s) => `<div class="item">
+    <b>${fmtTime(s.starts_at)} – ${fmtTime(s.ends_at)}</b><div class="muted">${esc(s.site_name)} ${esc(s.note || '')}</div></div>`).join('') : '<p class="muted">沒有排班</p>'}</div>`;
+}
+
+async function renderLeave() {
+  const list = await api('my_leaves');
+  const ST = { requested: '待審', approved: '核准', rejected: '駁回', cancelled: '已取消' };
+  $('#main').innerHTML = `<div class="card"><h2>劃休</h2>
+    <div class="row"><input type="date" id="l_day" class="grow"><button class="btn" id="l_go">送出</button></div>
+    <label>原因（選填）</label><input id="l_reason"></div>
+    <div class="card list">${list.map((l) => `<div class="item row"><div class="grow"><b>${l.day.slice ? l.day.slice(0, 10) : fmtDate(l.day)}</b> <span class="tag">${ST[l.status]}</span>
+      <div class="muted">${esc(l.reason || '')}</div></div>${l.status === 'requested' ? `<button class="btn danger sm" data-cancel="${l.id}">取消</button>` : ''}</div>`).join('') || '<p class="muted">尚無劃休</p>'}</div>`;
+  $('#l_go').onclick = (e) => run(e.target, async () => { await api('leave_request', { day: $('#l_day').value, reason: $('#l_reason').value }); toast('已送出'); renderLeave(); });
+  $$('[data-cancel]').forEach((b) => b.onclick = () => run(b, async () => { await api('leave_cancel', { id: b.dataset.cancel }); renderLeave(); }));
+}
+
+function show(tab) {
+  ({ counter: renderCounter, shifts: renderShifts, leave: renderLeave })[tab]().catch((e) => toast(e.message, true));
+}
+
+async function start() {
+  ME = await api('me');
+  if (!ME.guard) return renderGuardBind();
+  $('#who').textContent = ME.guard.name;
+  SITE = ME.sites.find((s) => s.id === ME.guard.site_id) || null;
+  $('#nav').classList.remove('hidden');
+  const q = new URLSearchParams(location.search);
+  if (['log', 'pickup', 'list'].includes(q.get('v'))) counterView = q.get('v');
+  const tab = ['counter', 'shifts', 'leave'].includes(q.get('tab')) ? q.get('tab') : 'counter';
+  $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  show(tab);
+}
+
+(async () => {
+  try { await login('guard'); tabs($('#nav'), show); await start(); }
+  catch (e) { if (e.message !== 'redirect') $('#main').innerHTML = `<div class="card">${esc(e.message)}</div>`; }
+})();
+</script>
+</body>
+</html>

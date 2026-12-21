@@ -1,0 +1,118 @@
+// 三個頁面共用：登入（LIFF 或本機 dev）、呼叫 API、小工具
+const CFG = window.APP_CONFIG;
+let ID_TOKEN = null;
+
+async function login(kind) {
+  const dev = new URLSearchParams(location.search).get('dev');
+  if (CFG.dev) {
+    ID_TOKEN = `dev:${dev || 'U_new'}`;
+    return;
+  }
+  await new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = 'https://static.line-scdn.net/liff/edge/2/sdk.js';
+    s.onload = ok; s.onerror = fail;
+    document.head.appendChild(s);
+  });
+  await liff.init({ liffId: CFG.liffId[kind] });
+  if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); throw new Error('redirect'); }
+  ID_TOKEN = liff.getIDToken();
+}
+
+async function api(action, body = {}) {
+  const res = await fetch(CFG.apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, action, idToken: ID_TOKEN }) });
+  const j = await res.json().catch(() => ({ ok: false, message: '連線失敗' }));
+  if (!j.ok) {
+    if (res.status === 401 && !CFG.dev && window.liff) { liff.logout(); location.reload(); }
+    const e = new Error(j.message || '發生錯誤'); e.code = j.error; throw e;
+  }
+  return j.data;
+}
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtTime = (d) => d ? new Date(d).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+const fmtDate = (d) => d ? new Date(d).toLocaleDateString('zh-TW') : '';
+const KIND = { parcel: '包裹', registered: '掛號', cold: '冷藏', large: '大型', other: '其他' };
+const CAT = { general: '一般', outage: '停水停電', event: '活動', urgent: '緊急' };
+const REL = { owner: '屋主', tenant: '租客', family: '家屬' };
+
+function toast(msg, err = false) {
+  const d = document.createElement('div');
+  d.className = 'toast' + (err ? ' err' : '');
+  d.textContent = msg;
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), 2600);
+}
+
+/** 包一層：錯誤顯示 toast，按鈕暫時停用 */
+async function run(btn, fn) {
+  if (btn) btn.disabled = true;
+  try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn) btn.disabled = false; }
+}
+
+/** 照片縮小成 JPEG data URL（最長邊 1280px），省流量與儲存空間 */
+function fileToDataUrl(file, max = 1280) {
+  return new Promise((ok, fail) => {
+    const img = new Image();
+    img.onload = () => {
+      const r = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * r); c.height = Math.round(img.height * r);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      ok(c.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = fail;
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+function qrSvg(text, cell = 6) {
+  const q = qrcode(0, 'M');
+  q.addData(text);
+  q.make();
+  return q.createSvgTag({ cellSize: cell, margin: 2, scalable: true });
+}
+
+/** 分頁切換 */
+function tabs(nav, onChange) {
+  nav.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (!b) return;
+    $$('button', nav).forEach((x) => x.classList.toggle('on', x === b));
+    onChange(b.dataset.tab);
+  });
+}
+
+/** 手寫簽名板 */
+function signaturePad(canvas) {
+  const ctx = canvas.getContext('2d');
+  let drawing = false, dirty = false;
+  const fit = () => {
+    const r = canvas.getBoundingClientRect();
+    canvas.width = r.width * 2; canvas.height = r.height * 2;
+    ctx.scale(2, 2); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#111';
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, r.width, r.height);
+  };
+  fit();
+  const pos = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  canvas.addEventListener('pointerdown', (e) => { drawing = true; dirty = true; canvas.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); });
+  canvas.addEventListener('pointermove', (e) => { if (drawing) { ctx.lineTo(...pos(e)); ctx.stroke(); } });
+  canvas.addEventListener('pointerup', () => { drawing = false; });
+  return {
+    clear() { dirty = false; fit(); },
+    isEmpty: () => !dirty,
+    toDataUrl: () => canvas.toDataURL('image/png'),
+  };
+}
+
+/** 掃 QR：LINE 裡用 liff.scanCodeV2，其他情況請手動輸入 */
+async function scanQr() {
+  if (window.liff && liff.isInClient && liff.isInClient() && liff.scanCodeV2) {
+    const r = await liff.scanCodeV2();
+    return r.value;
+  }
+  return prompt('請貼上 QR Code 內容');
+}

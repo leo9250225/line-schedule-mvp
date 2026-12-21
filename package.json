@@ -1,0 +1,13 @@
+{
+  "name": "line-schedule-mvp",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.ts\"",
+    "dev": "node tests/dev-server.ts --seed"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
+  },
+  "type": "module",
+  "private": true
+}

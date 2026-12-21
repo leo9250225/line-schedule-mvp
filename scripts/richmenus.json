@@ -1,0 +1,36 @@
+{
+  "_說明": "三組圖文選單（2500x843，2 列 x 3 欄）。圖片尚未製作，先用 scripts/setup-richmenus.ts 建立選單與動作，再上傳圖片。URL 會以環境變數替換。",
+  "resident": {
+    "name": "住戶", "chatBarText": "住戶服務",
+    "buttons": [
+      ["📢 公告", "uri", "{RESIDENT_LIFF_URL}?page=notices"],
+      ["📦 我的包裹", "uri", "{RESIDENT_LIFF_URL}?page=parcels"],
+      ["🔍 查包裹", "message", "包裹"],
+      ["👥 訪客預約（即將推出）", "message", "訪客"],
+      ["🏊 公設預約（即將推出）", "message", "公設"],
+      ["🔧 報修（即將推出）", "message", "報修"]
+    ]
+  },
+  "guard": {
+    "name": "保全", "chatBarText": "保全選單",
+    "buttons": [
+      ["🌴 劃休", "uri", "{GUARD_LIFF_URL}?tab=leave"],
+      ["📅 班表", "uri", "{GUARD_LIFF_URL}?tab=shifts"],
+      ["📥 包裹登記", "uri", "{GUARD_LIFF_URL}?tab=counter"],
+      ["✍️ 領件掃描", "uri", "{GUARD_LIFF_URL}?tab=counter&v=pickup"],
+      ["👥 訪客（即將推出）", "message", "訪客"],
+      ["📝 交班事項（即將推出）", "message", "交班"]
+    ]
+  },
+  "manager": {
+    "name": "管理", "chatBarText": "管理選單",
+    "buttons": [
+      ["🗂️ 開啟後台", "uri", "{ADMIN_LIFF_URL}"],
+      ["✅ 待審核", "uri", "{ADMIN_LIFF_URL}?tab=residents"],
+      ["📦 逾期包裹", "uri", "{ADMIN_LIFF_URL}?tab=parcels"],
+      ["📢 發公告", "uri", "{ADMIN_LIFF_URL}?tab=notices"],
+      ["🔧 未結報修（即將推出）", "message", "報修"],
+      ["❓ 說明", "message", "說明"]
+    ]
+  }
+}

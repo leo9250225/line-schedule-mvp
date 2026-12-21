@@ -1,0 +1,84 @@
+// 本機開發伺服器：PGlite＋假 LINE＋記憶體 Storage，不需要 Supabase 與 LINE 帳號。
+//   npm run dev            → http://localhost:8787（加 --seed 建示範資料）
+// 頁面網址加 ?dev=<LINE userId> 就以該身分登入，例如：
+//   /admin.html?dev=U_admin  /index.html?dev=U_guard  /resident.html?dev=U_r1
+import { createServer } from 'node:http';
+import { readFileSync, existsSync } from 'node:fs';
+import { join, extname, normalize } from 'node:path';
+import { createDeps, bindResident, seedSite } from './helpers.ts';
+import { handleApi } from '../supabase/functions/_shared/router.ts';
+import { runCommunityCron } from '../supabase/functions/_shared/community-cron.ts';
+import { handleWebhookEvents } from '../supabase/functions/_shared/webhook.ts';
+
+const PORT = Number(process.env.PORT ?? 8787);
+const WEB = join(import.meta.dirname, '..', 'web');
+const t = await createDeps();
+const base = `http://localhost:${PORT}`;
+t.storage.base = `${base}/storage`;
+t.deps.config.residentLiffUrl = `${base}/resident.html`;
+t.deps.config.guardLiffUrl = `${base}/index.html`;
+t.deps.config.adminUrl = `${base}/admin.html`;
+t.deps.now = () => new Date();
+
+// 假 LINE：推播印在終端機，也可在 /dev/line 查看
+const origPush = t.line.push.bind(t.line);
+t.line.push = async (to, m) => { console.log('[LINE push]', to, JSON.stringify(m).slice(0, 200)); return origPush(to, m); };
+const origMulti = t.line.multicast.bind(t.line);
+t.line.multicast = async (to, m) => { console.log('[LINE multicast]', to.length, '人', JSON.stringify(m).slice(0, 200)); return origMulti(to, m); };
+
+if (process.argv.includes('--seed')) {
+  const s = await seedSite(t, ['1F-1', '1F-2', '2F-1', '2F-2', '3F-1']);
+  await bindResident(t, s, 'U_r1', '1F-1', '王小明');
+  await bindResident(t, s, 'U_r2', '2F-1', '李大華');
+  await t.call('U_mgr', 'notice_create', { site_id: s.site.id, title: '歡迎使用 LINE 社區服務', body: '公告、包裹通知都會在這裡。\n有問題請洽管理中心。', category: 'general', pinned: true });
+  await t.call('U_guard', 'parcel_log', { site_id: s.site.id, unit_id: s.unit['1F-1'].id, kind: 'parcel', carrier: '黑貓', recipient_name: '王小明', location: 'A 櫃' });
+  console.log(`示範社區代碼 ${s.site.code}；3F-1 驗證碼 ${s.unit['3F-1'].bind_code}`);
+  console.log(`公司主管 ${base}/admin.html?dev=U_admin`);
+  console.log(`總幹事   ${base}/admin.html?dev=U_mgr`);
+  console.log(`保全     ${base}/index.html?dev=U_guard`);
+  console.log(`住戶     ${base}/resident.html?dev=U_r1  （未綁定：?dev=U_new）`);
+}
+
+setInterval(() => runCommunityCron(t.deps).catch(console.error), 60_000);
+
+const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png' };
+
+createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', base);
+  const body = async () => { let s = ''; for await (const c of req) s += c; return s; };
+  if (req.method === 'POST' && url.pathname === '/api') {
+    let j: any = {};
+    try { j = JSON.parse(await body()); } catch {}
+    const r = await handleApi(t.deps, j);
+    res.writeHead(r.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(r.body));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/dev/cron') {
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(await runCommunityCron(t.deps)));
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/dev/say') { // 模擬住戶在 LINE 輸入文字
+    const { user, text } = JSON.parse(await body());
+    await handleWebhookEvents(t.deps, [{ type: 'message', replyToken: 'dev', source: { userId: user }, message: { type: 'text', text } }]);
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(t.line.sent.at(-1)));
+    return;
+  }
+  if (url.pathname === '/dev/line') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(t.line.sent, null, 2));
+    return;
+  }
+  if (url.pathname.startsWith('/storage/')) {
+    const f = t.storage.files.get(decodeURIComponent(url.pathname.slice(9)));
+    if (!f) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'Content-Type': f.contentType }).end(Buffer.from(f.bytes));
+    return;
+  }
+  if (url.pathname === '/config.js') { // 本機設定：API 指向自己、不載入 LIFF
+    res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(`window.APP_CONFIG = { apiUrl: '/api', liffId: {}, dev: true };`);
+    return;
+  }
+  const p = normalize(url.pathname === '/' ? '/index.html' : url.pathname).replace(/^(\.\.[/\\])+/, '');
+  const file = join(WEB, p);
+  if (!file.startsWith(WEB) || !existsSync(file)) { res.writeHead(404).end('Not found'); return; }
+  res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file));
+}).listen(PORT, () => console.log(`開發伺服器 ${base}`));

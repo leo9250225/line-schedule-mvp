@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理後台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>🗂️ 管理後台</h1><select id="siteSel" aria-label="切換社區"></select></header>
+<nav class="tabs" id="nav"></nav>
+<main id="main"><div class="card center muted">載入中…</div></main>
+
+<script src="config.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="common.js"></script>
+<script>
+let ME = null, SITES = [], SITE = null, ROLE = null; // ROLE: admin / manager / committee
+const MODULE_LABEL = { schedule: '排班', residents: '住戶', notices: '公告', parcels: '包裹', visitors: '訪客', facilities: '公設', repairs: '報修', fees: '管理費', votes: '投票' };
+
+function roleFor(siteId) {
+  if (ME.guard && ME.guard.role === 'admin') return 'admin';
+  const m = ME.memberships.find((x) => x.site_id === siteId && x.status === 'active' && x.role !== 'resident');
+  return m ? m.role : null;
+}
+
+function buildNav() {
+  ROLE = SITE ? roleFor(SITE.id) : (ME.guard && ME.guard.role === 'admin' ? 'admin' : null);
+  const t = [];
+  if (SITE && ROLE !== 'committee') t.push(['residents', '👥 住戶']);
+  if (SITE) t.push(['notices', '📢 公告']);
+  if (SITE && ROLE !== 'committee') t.push(['parcels', '📦 包裹']);
+  if (ROLE === 'admin') t.push(['sites', '🏢 案場與帳號'], ['guards', '🛡️ 保全'], ['leaves', '🌴 劃休'], ['shifts', '📅 班表']);
+  $('#nav').innerHTML = t.map(([k, v], i) => `<button data-tab="${k}" class="${i ? '' : 'on'}">${v}</button>`).join('');
+  return t[0] && t[0][0];
+}
+
+function show(tab) {
+  const fn = { residents, notices, parcels, sites, guards, leaves, shifts }[tab];
+  if (fn) fn().catch((e) => toast(e.message, true));
+}
+
+// ================= 住戶 =================
+async function residents() {
+  const [units, pending] = await Promise.all([api('unit_list', { site_id: SITE.id }), api('member_pending_list', { site_id: SITE.id })]);
+  const bound = units.filter((u) => u.residents.some((r) => r.status === 'active')).length;
+  $('#main').innerHTML = `
+    ${pending.length ? `<div class="card"><h2>待審核（${pending.length}）</h2><table>
+      <tr><th>戶號</th><th>稱呼</th><th>身分</th><th>電話</th><th></th></tr>
+      ${pending.map((p) => `<tr><td>${esc(p.building)} ${esc(p.unit_no)}</td><td>${esc(p.display_name)}</td><td>${REL[p.relation]}</td><td>${esc(p.phone || '')}</td>
+        <td class="row"><button class="btn sm" data-ok="${p.unit_id}|${p.membership_id}">核准</button><button class="btn danger sm" data-no="${p.unit_id}|${p.membership_id}">拒絕</button></td></tr>`).join('')}
+    </table></div>` : ''}
+    <div class="card noprint">
+      <div class="row"><h2 class="grow" style="margin:0">住戶名冊</h2><span class="muted">綁定率 ${units.length ? Math.round(bound / units.length * 100) : 0}%（${bound}/${units.length} 戶）</span></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn sub sm" id="csvBtn">匯入戶別 CSV</button>
+        <button class="btn sub sm" id="printBtn">列印綁定通知單</button>
+        <input type="file" id="csvFile" accept=".csv,text/csv" class="hidden">
+      </div>
+      <p class="muted">CSV 欄位：棟別,樓層,戶號,坪數（第一列為標題）。已存在的戶號只更新樓層與坪數，不會改驗證碼。</p>
+      <table>
+        <tr><th>戶號</th><th>坪數</th><th>驗證碼</th><th>住戶</th><th></th></tr>
+        ${units.map((u) => `<tr>
+          <td>${esc(u.building)} ${esc(u.unit_no)}${u.status === 'vacant' ? ' <span class="tag">空戶</span>' : ''}${u.locked ? ' <span class="tag urgent">鎖定中</span>' : ''}</td>
+          <td>${u.area_ping ?? ''}</td><td><code>${esc(u.bind_code)}</code></td>
+          <td>${u.residents.map((r) => `<div>${esc(r.display_name)} <span class="muted">${REL[r.relation]}${r.is_primary ? '・主要' : ''}${r.status === 'pending' ? '・待審' : ''} ${esc(r.phone || '')}</span>
+            <button class="btn danger sm" data-rm="${u.id}|${r.membership_id}" title="移除">✕</button></div>`).join('')}</td>
+          <td class="row"><button class="btn sub sm" data-regen="${u.id}">重發碼</button><button class="btn danger sm" data-out="${u.id}">遷出</button></td>
+        </tr>`).join('')}
+      </table>
+    </div>
+    <div id="sheets"></div>`;
+  const decide = (v, approve) => { const [unit_id, membership_id] = v.split('|'); return api('member_decide', { unit_id, membership_id, approve }); };
+  $$('[data-ok]').forEach((b) => b.onclick = () => run(b, async () => { await decide(b.dataset.ok, true); toast('已核准'); residents(); }));
+  $$('[data-no]').forEach((b) => b.onclick = () => run(b, async () => { await decide(b.dataset.no, false); toast('已拒絕'); residents(); }));
+  $$('[data-rm]').forEach((b) => b.onclick = () => confirm('移除這位住戶的綁定？') && run(b, async () => {
+    const [unit_id, membership_id] = b.dataset.rm.split('|'); await api('member_remove', { unit_id, membership_id }); residents();
+  }));
+  $$('[data-regen]').forEach((b) => b.onclick = () => confirm('重發驗證碼？舊碼將失效（已綁定的住戶不受影響）') && run(b, async () => { await api('unit_regen_code', { unit_id: b.dataset.regen }); residents(); }));
+  $$('[data-out]').forEach((b) => b.onclick = () => confirm('設為遷出？該戶所有住戶 LINE 綁定會失效，驗證碼重發。') && run(b, async () => {
+    const r = await api('unit_move_out', { unit_id: b.dataset.out }); toast(`已遷出，解除 ${r.removed} 位住戶`); residents();
+  }));
+  $('#csvBtn').onclick = () => $('#csvFile').click();
+  $('#csvFile').onchange = () => run(null, async () => {
+    const r = await api('unit_import_csv', { site_id: SITE.id, csv: await $('#csvFile').files[0].text() });
+    $('#csvFile').value = '';
+    if (r.errors.length) { alert('匯入失敗，請修正後再試：\n' + r.errors.join('\n')); return; }
+    toast(`新增 ${r.created} 戶、更新 ${r.updated} 戶`); residents();
+  });
+  $('#printBtn').onclick = (e) => run(e.target, async () => {
+    const s = await api('bind_sheet', { site_id: SITE.id });
+    $('#sheets').innerHTML = `<div class="row noprint" style="margin-bottom:8px"><button class="btn" onclick="print()">🖨️ 列印</button></div>` + s.sheets.map((x) => `
+      <div class="sheet">
+        <h2>${esc(s.site_name)}　LINE 住戶服務綁定通知</h2>
+        <p>戶號：<b>${esc(x.unit_text)}</b></p>
+        <div class="qr">${qrSvg(x.url, 4)}</div>
+        <p>用 LINE 掃描 QR Code，輸入下方驗證碼即可完成綁定</p>
+        <p class="muted">社區代碼</p><div class="code">${esc(s.site_code)}</div>
+        <p class="muted">驗證碼（請勿外流）</p><div class="code">${esc(x.bind_code)}</div>
+        <p class="muted">綁定後可收到公告、包裹到件通知，並用 LINE 出示領件 QR Code。</p>
+      </div>`).join('');
+    $('#sheets').scrollIntoView();
+  });
+}
+
+// ================= 公告 =================
+async function notices() {
+  const list = await api('notice_admin_list', { site_id: SITE.id });
+  const now = Date.now();
+  const state = (n) => new Date(n.publish_at) > now ? '<span class="tag">排程中</span>' : n.expire_at && new Date(n.expire_at) <= now ? '<span class="tag">已下架</span>' : '<span class="tag green">上架中</span>';
+  $('#main').innerHTML = `
+    ${ROLE !== 'committee' ? `<div class="card"><h2>發布公告</h2>
+      <label>標題</label><input id="n_title" maxlength="100">
+      <label>內文</label><textarea id="n_body"></textarea>
+      <div class="row">
+        <div class="grow"><label>類別</label><select id="n_cat">${Object.entries(CAT).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+        <div class="grow"><label>發布時間（空白＝立即）</label><input type="datetime-local" id="n_pub"></div>
+        <div class="grow"><label>下架時間（選填）</label><input type="datetime-local" id="n_exp"></div>
+      </div>
+      <label class="row" style="color:#111"><input type="checkbox" id="n_pin"> 置頂</label>
+      <label>附圖（最多 4 張）</label><input type="file" id="n_img" accept="image/*" multiple>
+      <p class="muted" id="n_hint">「一般」「活動」只出現在住戶公告欄，不推播。</p>
+      <button class="btn block" id="n_go">發布</button></div>` : ''}
+    <div class="card"><h2>公告列表</h2><table>
+      <tr><th>標題</th><th>類別</th><th>狀態</th><th>已讀戶數</th><th></th></tr>
+      ${list.map((n) => `<tr><td>${n.pinned ? '📌 ' : ''}${esc(n.title)}<div class="muted">${fmtTime(n.publish_at)}${n.expire_at ? ' ～ ' + fmtTime(n.expire_at) : ''}</div></td>
+        <td><span class="tag ${n.category}">${CAT[n.category]}</span>${n.pushed_at ? '<div class="muted">已推播</div>' : ''}</td><td>${state(n)}</td>
+        <td>${n.read_units} / ${n.total_units}</td>
+        <td>${ROLE !== 'committee' ? `<button class="btn sub sm" data-pin="${n.id}" data-v="${n.pinned ? 0 : 1}">${n.pinned ? '取消置頂' : '置頂'}</button>
+          <button class="btn sub sm" data-off="${n.id}">下架</button><button class="btn danger sm" data-del="${n.id}">刪除</button>` : ''}</td></tr>`).join('')}
+    </table></div>`;
+  if (ROLE === 'committee') return;
+  $('#n_cat').onchange = () => $('#n_hint').textContent = ['urgent', 'outage'].includes($('#n_cat').value)
+    ? '⚠️ 此類別會主動推播給全社區住戶（計 LINE 訊息則數），只推一次，修改不重推。' : '「一般」「活動」只出現在住戶公告欄，不推播。';
+  $('#n_go').onclick = (e) => run(e.target, async () => {
+    const files = [...$('#n_img').files];
+    if (files.length > 4) throw new Error('附圖最多 4 張');
+    const toIso = (v) => v ? new Date(v).toISOString() : null;
+    const r = await api('notice_create', {
+      site_id: SITE.id, title: $('#n_title').value, body: $('#n_body').value, category: $('#n_cat').value, pinned: $('#n_pin').checked,
+      publish_at: toIso($('#n_pub').value), expire_at: toIso($('#n_exp').value), images: await Promise.all(files.map((f) => fileToDataUrl(f))),
+    });
+    toast(r.pushed ? '已發布並推播' : '已發布'); notices();
+  });
+  $$('[data-pin]').forEach((b) => b.onclick = () => run(b, async () => { await api('notice_update', { id: b.dataset.pin, pinned: b.dataset.v === '1' }); notices(); }));
+  $$('[data-off]').forEach((b) => b.onclick = () => run(b, async () => { await api('notice_update', { id: b.dataset.off, expire_at: new Date(Date.now() + 1000).toISOString() }); setTimeout(notices, 1100); }));
+  $$('[data-del]').forEach((b) => b.onclick = () => confirm('刪除公告？') && run(b, async () => { await api('notice_delete', { id: b.dataset.del }); notices(); }));
+}
+
+// ================= 包裹 =================
+let parcelFilter = 'waiting';
+async function parcels() {
+  const q = parcelFilter === 'overdue' ? { overdue: true } : { status: parcelFilter || null };
+  const list = await api('parcel_admin_list', { site_id: SITE.id, ...q });
+  const F = { waiting: '待領', overdue: '逾期未領（7 天以上）', picked: '已領', '': '全部' };
+  $('#main').innerHTML = `<div class="card">
+    <div class="row">${Object.entries(F).map(([k, v]) => `<button class="btn ${k === parcelFilter ? '' : 'sub'} sm" data-f="${k}">${v}</button>`).join('')}</div>
+    <table style="margin-top:10px"><tr><th>戶號</th><th>類型</th><th>收件人</th><th>登記</th><th>領取</th><th>照片／簽名</th></tr>
+    ${list.map((p) => `<tr><td>${esc(p.unit_text)}</td><td>${KIND[p.kind]}${p.direction === 'deposit' ? '（寄放）' : ''}<div class="muted">${esc(p.carrier || '')} ${esc(p.location || '')}</div></td>
+      <td>${esc(p.recipient_name || '')}</td><td>${fmtTime(p.logged_at)}<div class="muted">${esc(p.logged_by_name || '')}</div></td>
+      <td>${p.picked_at ? `${fmtTime(p.picked_at)}<div class="muted">${esc(p.picked_by_name)}／經手 ${esc(p.handled_by_name || '')}</div>` : '—'}</td>
+      <td>${p.photo ? `<a href="${esc(p.photo)}" target="_blank"><img class="thumb" src="${esc(p.photo)}" alt="照片"></a>` : ''}
+          ${p.signature ? `<a href="${esc(p.signature)}" target="_blank"><img class="thumb" src="${esc(p.signature)}" alt="簽名"></a>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">沒有資料</td></tr>'}
+    </table></div>`;
+  $$('[data-f]').forEach((b) => b.onclick = () => { parcelFilter = b.dataset.f; parcels(); });
+}
+
+// ================= 公司主管：案場、帳號、保全、劃休、班表 =================
+async function sites() {
+  const list = await api('site_list');
+  $('#main').innerHTML = `
+    <div class="card"><h2>新增案場（社區）</h2><div class="row"><input id="s_name" placeholder="名稱" class="grow"><input id="s_addr" placeholder="地址" class="grow"><button class="btn" id="s_go">新增</button></div></div>
+    <div class="card"><h2>案場</h2><table><tr><th>名稱</th><th>社區代碼</th><th>啟用模組</th></tr>
+      ${list.map((s) => `<tr><td>${esc(s.name)}</td><td><code>${esc(s.code || '')}</code></td>
+        <td>${['schedule', 'residents', 'notices', 'parcels'].map((m) => `<label class="row" style="display:inline-flex;margin:0 8px 0 0;color:#111"><input type="checkbox" data-mod="${s.id}" value="${m}" ${s.modules.includes(m) ? 'checked' : ''}> ${MODULE_LABEL[m]}</label>`).join('')}</td></tr>`).join('')}
+    </table><p class="muted">訪客、公設、報修、管理費、投票在後續階段開放。</p></div>
+    ${SITE ? `<div class="card"><h2>${esc(SITE.name)}：建立總幹事／委員帳號</h2>
+      <div class="row"><input id="i_name" placeholder="姓名" class="grow"><select id="i_role" style="width:auto"><option value="manager">總幹事</option><option value="committee">管委會委員</option></select><button class="btn" id="i_go">產生邀請碼</button></div>
+      <div id="i_out"></div></div>` : ''}`;
+  $('#s_go').onclick = (e) => run(e.target, async () => { await api('site_create', { name: $('#s_name').value, address: $('#s_addr').value }); toast('已新增'); await loadSites(); sites(); });
+  $$('[data-mod]').forEach((c) => c.onchange = () => run(null, async () => {
+    const id = c.dataset.mod;
+    await api('site_update_modules', { site_id: id, modules: $$(`[data-mod="${id}"]:checked`).map((x) => x.value) });
+    toast('已更新'); await loadSites();
+  }));
+  if (SITE) $('#i_go').onclick = (e) => run(e.target, async () => {
+    const { code } = await api('staff_invite_create', { site_id: SITE.id, role: $('#i_role').value, display_name: $('#i_name').value });
+    const url = `${location.origin}${location.pathname}?invite=${code}`;
+    $('#i_out').innerHTML = `<p>邀請碼 <b class="big">${code}</b>（7 天內有效）</p><p class="muted">請對方用 LINE 開啟後台網址並輸入邀請碼：</p><div class="qr">${qrSvg(url, 4)}</div><p class="muted">${esc(url)}</p>`;
+  });
+}
+
+async function guards() {
+  const list = await api('guard_list');
+  const opts = SITES.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  $('#main').innerHTML = `
+    <div class="card"><h2>新增保全</h2><div class="row">
+      <input id="g_no" placeholder="員工編號" class="grow"><input id="g_name" placeholder="姓名" class="grow"><input id="g_phone" placeholder="電話" class="grow">
+      <select id="g_site" class="grow"><option value="">未派駐</option>${opts}</select><button class="btn" id="g_go">新增</button></div></div>
+    <div class="card"><table><tr><th>編號</th><th>姓名</th><th>派駐</th><th>LINE</th><th>綁定碼</th></tr>
+      ${list.map((g) => `<tr><td>${esc(g.employee_no)}</td><td>${esc(g.name)}${g.role === 'admin' ? ' <span class="tag">主管</span>' : ''}</td>
+        <td><select data-gsite="${g.id}" data-phone="${esc(g.phone || '')}"><option value="">未派駐</option>${opts}</select></td>
+        <td>${g.bound ? '✅ 已綁定' : '未綁定'}</td><td><code>${g.bound ? '' : esc(g.bind_code)}</code></td></tr>`).join('')}
+    </table></div>`;
+  list.forEach((g) => { const s = $(`[data-gsite="${g.id}"]`); s.value = g.site_id || ''; });
+  $$('[data-gsite]').forEach((s) => s.onchange = () => run(null, async () => { await api('guard_update', { id: s.dataset.gsite, site_id: s.value || null, phone: s.dataset.phone }); toast('已更新'); }));
+  $('#g_go').onclick = (e) => run(e.target, async () => {
+    const r = await api('guard_create', { employee_no: $('#g_no').value, name: $('#g_name').value, phone: $('#g_phone').value, site_id: $('#g_site').value });
+    alert(`已新增。請把員工編號 ${r.employee_no} 與綁定碼 ${r.bind_code} 交給保全，在保全頁綁定 LINE。`); guards();
+  });
+}
+
+async function leaves() {
+  const list = await api('leave_list');
+  $('#main').innerHTML = `<div class="card"><h2>劃休申請</h2><table><tr><th>日期</th><th>保全</th><th>原因</th><th></th></tr>
+    ${list.map((l) => `<tr><td>${String(l.day).slice(0, 10)}</td><td>${esc(l.guard_name)}（${esc(l.employee_no)}）</td><td>${esc(l.reason || '')}</td>
+      <td>${l.status === 'requested' ? `<button class="btn sm" data-ok="${l.id}">核准</button> <button class="btn danger sm" data-no="${l.id}">駁回</button>` : '<span class="tag green">已核准</span>'}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">沒有申請</td></tr>'}
+  </table></div>`;
+  $$('[data-ok],[data-no]').forEach((b) => b.onclick = () => run(b, async () => { await api('leave_decide', { id: b.dataset.ok || b.dataset.no, approve: !!b.dataset.ok }); leaves(); }));
+}
+
+async function shifts() {
+  if (!SITE) { $('#main').innerHTML = '<div class="card">請先選擇案場</div>'; return; }
+  const from = new Date().toISOString().slice(0, 10);
+  const to = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+  const [list, gs] = await Promise.all([api('shift_list', { site_id: SITE.id, from, to }), api('guard_list')]);
+  $('#main').innerHTML = `
+    <div class="card"><h2>${esc(SITE.name)}：新增班次</h2><div class="row">
+      <select id="h_g" class="grow"><option value="">未指定</option>${gs.filter((g) => g.active).map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join('')}</select>
+      <input type="datetime-local" id="h_s" class="grow"><input type="datetime-local" id="h_e" class="grow"><button class="btn" id="h_go">新增</button></div></div>
+    <div class="card"><h2>未來 14 天</h2><table><tr><th>時間</th><th>保全</th><th>備註</th></tr>
+      ${list.map((s) => `<tr><td>${fmtTime(s.starts_at)} – ${fmtTime(s.ends_at)}</td><td>${esc(s.guard_name || '（空班）')}</td><td>${esc(s.note || '')}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">沒有班次</td></tr>'}
+    </table></div>`;
+  $('#h_go').onclick = (e) => run(e.target, async () => {
+    await api('shift_create', { site_id: SITE.id, guard_id: $('#h_g').value || null, starts_at: new Date($('#h_s').value).toISOString(), ends_at: new Date($('#h_e').value).toISOString() });
+    shifts();
+  });
+}
+
+// ================= 啟動 =================
+async function loadSites() {
+  SITES = ME.guard && ME.guard.role === 'admin' ? await api('site_list') : ME.sites.filter((s) => roleFor(s.id));
+  const sel = $('#siteSel');
+  sel.innerHTML = SITES.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  SITE = SITES.find((s) => s.id === (SITE && SITE.id)) || SITES[0] || null;
+  if (SITE) sel.value = SITE.id;
+  sel.classList.toggle('hidden', SITES.length < 2);
+}
+
+function renderInvite(code = '') {
+  $('#nav').innerHTML = '';
+  $('#main').innerHTML = `<div class="card"><h2>輸入邀請碼</h2><p class="muted">總幹事、管委會委員請輸入保全公司提供的邀請碼。</p>
+    <input id="iv" value="${esc(code)}" autocapitalize="characters"><button class="btn block" id="iv_go">綁定</button></div>`;
+  $('#iv_go').onclick = (e) => run(e.target, async () => { await api('staff_invite_accept', { code: $('#iv').value }); toast('綁定完成'); start(); });
+}
+
+async function start() {
+  ME = await api('me');
+  const invite = new URLSearchParams(location.search).get('invite');
+  const staff = (ME.guard && ME.guard.role === 'admin') || ME.memberships.some((m) => m.status === 'active' && m.role !== 'resident');
+  if (!staff || invite) {
+    if (invite) history.replaceState(null, '', location.pathname + location.search.replace(/[?&]invite=[^&]*/, ''));
+    return renderInvite(invite || '');
+  }
+  await loadSites();
+  $('#siteSel').onchange = () => { SITE = SITES.find((s) => s.id === $('#siteSel').value); show(buildNav()); };
+  const first = buildNav();
+  const want = new URLSearchParams(location.search).get('tab');
+  const tab = want && $(`#nav button[data-tab="${want}"]`) ? want : first;
+  $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  show(tab);
+}
+
+(async () => {
+  try { await login('admin'); tabs($('#nav'), show); await start(); }
+  catch (e) { if (e.message !== 'redirect') $('#main').innerHTML = `<div class="card">${esc(e.message)}</div>`; }
+})();
+</script>
+</body>
+</html>

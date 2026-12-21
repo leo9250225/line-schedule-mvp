@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>住戶服務</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><h1>🏠 住戶服務</h1><select id="unitSel" class="hidden" aria-label="切換戶別"></select></header>
+<nav class="tabs hidden" id="nav">
+  <button data-tab="notices" class="on">📢 公告</button>
+  <button data-tab="parcels">📦 我的包裹</button>
+  <button data-tab="bind">➕ 綁定</button>
+</nav>
+<main id="main"><div class="card center muted">載入中…</div></main>
+
+<script src="config.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script src="common.js"></script>
+<script>
+const params = new URLSearchParams(location.search);
+let ME = null, UNIT = null;
+
+function siteId() { return UNIT && UNIT.site_id; }
+
+async function load() {
+  ME = await api('resident_me');
+  const active = ME.units.filter((u) => u.status === 'active' && u.membership_status === 'active');
+  const sel = $('#unitSel');
+  if (active.length) {
+    sel.innerHTML = active.map((u, i) => `<option value="${i}">${esc(u.site_name)}｜${esc(u.unit_text)}</option>`).join('');
+    sel.classList.toggle('hidden', active.length < 2);
+    const want = params.get('site');
+    UNIT = active.find((u) => u.site_id === want) || active[0];
+    sel.value = String(active.indexOf(UNIT));
+    sel.onchange = () => { UNIT = active[Number(sel.value)]; show(currentTab); };
+    $('#nav').classList.remove('hidden');
+  }
+}
+
+let currentTab = 'notices';
+function show(tab) {
+  currentTab = tab;
+  $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  if (tab === 'bind' || ME.state !== 'active') return renderBind();
+  if (tab === 'parcels') return renderParcels();
+  return renderNotices();
+}
+
+// ---------- 綁定 ----------
+function renderBind() {
+  const msg = {
+    unbound: '請輸入管理中心發的「LINE 綁定通知單」上的資料。',
+    rebind: '⚠️ 您原本的綁定已失效（可能已遷出），請重新綁定。',
+    pending: '⏳ 已送出申請，等待審核中。核准後會收到 LINE 通知。',
+    active: '要再綁定其他戶，請輸入該戶的通知單資料。',
+  }[ME.state];
+  const pend = ME.units.filter((u) => u.status === 'pending');
+  $('#main').innerHTML = `
+    <div class="card">
+      <h2>住戶綁定</h2>
+      <p class="${ME.state === 'rebind' ? '' : 'muted'}" id="bindMsg">${msg}</p>
+      ${pend.map((u) => `<p class="tag">審核中：${esc(u.site_name)} ${esc(u.unit_text)}</p>`).join('')}
+      <label>社區代碼</label><input id="b_code" autocapitalize="characters" value="${esc(params.get('code') || '')}">
+      <div class="row">
+        <div class="grow"><label>棟別</label><input id="b_b" value="${esc(params.get('b') || '')}"></div>
+        <div class="grow"><label>戶號</label><input id="b_u" value="${esc(params.get('u') || '')}"></div>
+      </div>
+      <label>6 位驗證碼</label><input id="b_pin" inputmode="numeric" maxlength="6">
+      <label>稱呼（例：王先生）</label><input id="b_name" maxlength="30">
+      <label>身分</label>
+      <select id="b_rel"><option value="owner">屋主</option><option value="tenant">租客</option><option value="family" selected>家屬</option></select>
+      <label>手機（選填，管理中心聯絡用）</label><input id="b_phone" inputmode="tel">
+      <button class="btn block" id="b_go">送出</button>
+    </div>`;
+  $('#b_go').onclick = (e) => run(e.target, async () => {
+    const r = await api('resident_bind', {
+      site_code: $('#b_code').value, building: $('#b_b').value, unit_no: $('#b_u').value,
+      bind_code: $('#b_pin').value, display_name: $('#b_name').value, relation: $('#b_rel').value, phone: $('#b_phone').value,
+    });
+    toast(r.status === 'active' ? '已經綁定過了' : r.approver === 'primary' ? '已送出，等同戶住戶同意' : '已送出，等管理中心審核');
+    await load();
+    show(ME.state === 'active' ? 'notices' : 'bind');
+  });
+}
+
+// ---------- 公告 ----------
+async function renderNotices() {
+  if (params.get('page') === 'notice' && params.get('id')) {
+    const id = params.get('id'); params.delete('id');
+    return renderNotice(id);
+  }
+  $('#main').innerHTML = '<div class="card center muted">載入中…</div>';
+  const list = await api('notice_list', { site_id: siteId() }).catch((e) => (toast(e.message, true), []));
+  $('#main').innerHTML = `<div class="card list">${list.length ? list.map((n) => `
+    <div class="item" data-id="${n.id}" style="cursor:pointer">
+      <div class="${n.read ? '' : 'unread'}"><b>${n.pinned ? '📌 ' : ''}${esc(n.title)}</b></div>
+      <div class="muted"><span class="tag ${n.category}">${CAT[n.category]}</span>${fmtTime(n.publish_at)}</div>
+      <div class="muted">${esc(n.excerpt)}</div>
+    </div>`).join('') : '<p class="muted center">目前沒有公告</p>'}</div>`;
+  $$('.item[data-id]').forEach((el) => el.onclick = () => renderNotice(el.dataset.id));
+}
+
+async function renderNotice(id) {
+  const n = await api('notice_get', { id }).catch((e) => (toast(e.message, true), null));
+  if (!n) return renderNotices();
+  $('#main').innerHTML = `<div class="card">
+    <button class="btn sub sm" id="back">← 返回</button>
+    <h2 style="margin-top:12px">${esc(n.title)}</h2>
+    <div class="muted"><span class="tag ${n.category}">${CAT[n.category]}</span>${fmtTime(n.publish_at)}</div>
+    <p style="white-space:pre-wrap">${esc(n.body)}</p>
+    ${n.images.map((u) => `<img class="photo" src="${esc(u)}" alt="公告附圖">`).join('')}
+  </div>`;
+  $('#back').onclick = renderNotices;
+}
+
+// ---------- 包裹 ----------
+async function renderParcels() {
+  $('#main').innerHTML = '<div class="card center muted">載入中…</div>';
+  const list = (await api('parcel_my', { site_id: siteId() }).catch((e) => (toast(e.message, true), []))).filter((p) => p.unit_id === UNIT.unit_id);
+  const waiting = list.filter((p) => p.status === 'waiting');
+  const done = list.filter((p) => p.status !== 'waiting');
+  $('#main').innerHTML = `
+    <div class="card center">
+      <div class="muted">${esc(UNIT.unit_text)} 待領</div>
+      <div class="big">${waiting.length} 件</div>
+      ${waiting.length ? '<button class="btn block" id="qrBtn">出示領件 QR Code</button>' : ''}
+      <div id="qr" class="qr"></div>
+    </div>
+    <div class="card list"><h2>待領</h2>${waiting.length ? waiting.map(item).join('') : '<p class="muted">沒有待領的包裹 🎉</p>'}</div>
+    ${done.length ? `<div class="card list"><h2>最近 30 天已領</h2>${done.map(item).join('')}</div>` : ''}`;
+  const btn = $('#qrBtn');
+  if (btn) btn.onclick = () => run(btn, async () => {
+    const { token, expires_at } = await api('parcel_pickup_qr', { unit_id: UNIT.unit_id });
+    $('#qr').innerHTML = `${qrSvg(token)}<p class="muted">請給管理中心掃描（${fmtTime(expires_at)} 前有效）</p>`;
+    btn.textContent = '重新產生 QR Code';
+  });
+}
+
+function item(p) {
+  return `<div class="item row">
+    ${p.photo ? `<img class="thumb" src="${esc(p.photo)}" alt="包裹照片">` : '<div class="thumb center" style="font-size:36px">📦</div>'}
+    <div class="grow">
+      <div><span class="tag ${p.kind === 'cold' ? 'urgent' : ''}">${KIND[p.kind]}</span>${p.direction === 'deposit' ? '<span class="tag">寄放</span>' : ''}${esc(p.carrier || '')}</div>
+      <div class="muted">${p.status === 'waiting' ? `${fmtTime(p.logged_at)} 到件${p.location ? '｜' + esc(p.location) : ''}` : `${fmtTime(p.picked_at)} 由 ${esc(p.picked_by_name)} 領取`}</div>
+    </div>
+  </div>`;
+}
+
+(async () => {
+  try {
+    await login('resident');
+    await load();
+    tabs($('#nav'), show);
+    const page = params.get('page');
+    show(ME.state !== 'active' || page === 'bind' ? 'bind' : page === 'parcels' ? 'parcels' : 'notices');
+  } catch (e) {
+    if (e.message !== 'redirect') $('#main').innerHTML = `<div class="card">${esc(e.message)}</div>`;
+  }
+})();
+</script>
+</body>
+</html>
