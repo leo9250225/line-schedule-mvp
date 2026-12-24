@@ -71,11 +71,25 @@ async function companyView(id) {
   });
   $('#st_go').onclick = (e) => run(e.target, async () => { await api('platform_site_create', { company_id: id, name: $('#st_name').value }); companyView(id); });
   $('#ch_go').onclick = (e) => run(e.target, async () => {
+    const { secret, token } = checkCreds($('#ch_secret').value, $('#ch_token').value);
     const r = await api('channel_save', { company_id: id, kind: $('#ch_kind').value, site_id: $('#ch_kind').value === 'community' ? $('#ch_site').value : null,
-      login_channel_id: $('#ch_login').value, liff_id: $('#ch_liff').value, channel_secret: $('#ch_secret').value, access_token: $('#ch_token').value, plan: $('#ch_plan').value });
+      login_channel_id: $('#ch_login').value.trim(), liff_id: $('#ch_liff').value.trim(), channel_secret: secret, access_token: token, plan: $('#ch_plan').value });
     PF_CHANNEL = r.id; platform();
   });
   $$('[data-wiz]').forEach((b) => b.onclick = () => { PF_CHANNEL = b.dataset.wiz; platform(); });
+}
+
+/** 送出前先檢查格式：secret 是 32 碼英數，long-lived token 約 170 字。常見錯誤是貼反、貼成 ID 或沒複製完整 */
+function checkCreds(secretRaw, tokenRaw) {
+  const secret = secretRaw.trim(), token = tokenRaw.trim();
+  if (!secret && !token) return { secret, token };
+  if (!/^[0-9a-f]{32}$/i.test(secret)) {
+    if (token && /^[0-9a-f]{32}$/i.test(token)) throw new Error('secret 和 token 好像貼反了：32 碼那串是 channel secret，很長那串才是 access token');
+    throw new Error(`channel secret 應該是 32 碼英文數字（現在 ${secret.length} 碼），請從 Messaging API channel 的 Basic settings 複製`);
+  }
+  if (token.length < 100) throw new Error(`channel access token 太短（現在 ${token.length} 字，正確的約 170 字），請到 Messaging API 分頁最下面「Channel access token (long-lived)」按複製圖示`);
+  if (/\s/.test(token)) throw new Error('channel access token 中間有空白或換行，請重新複製');
+  return { secret, token };
 }
 
 async function wizard(id) {
@@ -117,7 +131,8 @@ async function wizard(id) {
   $$('[data-step]').forEach((b) => b.onclick = () => run(b, async () => { await api('channel_check', { id, step: b.dataset.step }); wizard(id); }));
   $('#wz_live').onclick = (e) => run(e.target, async () => { const r = await api('channel_go_live', { id }); toast(`已上線，${r.synced} 人換上新選單`); wizard(id); });
   $('#up_go').onclick = (e) => run(e.target, async () => {
-    await api('channel_save', { id, login_channel_id: $('#up_login').value, liff_id: $('#up_liff').value, channel_secret: $('#up_secret').value, access_token: $('#up_token').value });
+    const { secret, token } = checkCreds($('#up_secret').value, $('#up_token').value);
+    await api('channel_save', { id, login_channel_id: $('#up_login').value.trim(), liff_id: $('#up_liff').value.trim(), channel_secret: secret, access_token: token });
     toast('已更新'); wizard(id);
   });
 }
