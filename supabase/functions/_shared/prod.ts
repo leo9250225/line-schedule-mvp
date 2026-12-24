@@ -22,7 +22,10 @@ function wrap(q: any): Sql {
   };
 }
 export function prodSql(): Sql {
-  pg ??= postgres(env('SUPABASE_DB_URL'), { max: 3, prepare: false });
+  // 程式碼寫 json／jsonb 欄位時一律先 JSON.stringify 成字串（PGlite 也是這樣吃）。
+  // postgres.js 預設會對 json/jsonb 參數再 JSON.stringify 一次，存成「字串」而不是物件，所以已是字串的就原樣送出。
+  const json = { to: 114, from: [114, 3802], serialize: (x: unknown) => (typeof x === 'string' ? x : JSON.stringify(x)), parse: (x: string) => JSON.parse(x) };
+  pg ??= postgres(env('SUPABASE_DB_URL'), { max: 3, prepare: false, types: { json } as any });
   return wrap(pg);
 }
 
