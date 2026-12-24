@@ -4,7 +4,7 @@ window.APP_CONFIG = {
   liffId: {
     guard: '<保全頁 LIFF ID>',
     resident: '<住戶頁 LIFF ID>',
-    admin: '<後台 LIFF ID>',
+    admin: '2013403934-BWG3V8kf',
   },
   dev: false,
 };

@@ -126,7 +126,7 @@ export function prodConfig(): Config {
 }
 
 export function prodDeps(): Deps {
-  const channels = env('LINE_LOGIN_CHANNEL_IDS', '').split(',').map((s) => s.trim()).filter(Boolean);
+  const channels = env('LINE_LOGIN_CHANNEL_IDS', '2013403934').split(',').map((s) => s.trim()).filter(Boolean);
   const sql = prodSql();
   const defaultToken = Deno.env.get('LINE_CHANNEL_ACCESS_TOKEN'); // 只留作本機開發／單一帳號模式
   return {

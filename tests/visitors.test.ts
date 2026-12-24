@@ -94,6 +94,8 @@ test('當天 24:00 未離開列入交班事項', async () => {
 test('訪客紀錄保留 1 年後自動刪除姓名與車號（凌晨 3 點那一輪）', async () => {
   const { t, s } = await setup();
   const v = await t.call('U_r1', 'visitor_create', { unit_id: s.unit['1F'].id, visitor_name: '陳阿姨', plate_no: 'ABC-1234', expected_at: t.clock.t.toISOString() });
+  // created_at 由資料庫 now() 產生（真實時間），固定成測試時鐘，否則日期一過測試就失效
+  await t.sql.query(`update visitors set created_at = $2 where id = $1`, [v.id, t.clock.t]);
   t.clock.set('2027-12-20T19:00:00Z'); // 未滿 1 年，台北 03:00
   await runCommunityCron(t.deps);
   let [row] = await t.sql.query(`select visitor_name, plate_no from visitors where id = $1`, [v.id]);
