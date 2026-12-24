@@ -25,9 +25,9 @@
   "manager": {
     "name": "管理", "chatBarText": "管理選單",
     "buttons": [
-      ["🗂️ 開啟後台", "uri", "{ADMIN_LIFF_URL}"],
+      ["🗂️ 開啟後台", "uri", "{ADMIN_LIFF_URL}?c=community"],
       ["✅ 待審核", "uri", "{ADMIN_LIFF_URL}?tab=residents"],
-      ["📦 逾期包裹", "uri", "{ADMIN_LIFF_URL}?tab=parcels"],
+      ["📦 逾期包裹", "uri", "{ADMIN_LIFF_URL}?tab=parcels&f=overdue"],
       ["📢 發公告", "uri", "{ADMIN_LIFF_URL}?tab=notices"],
       ["🔧 未結報修", "uri", "{ADMIN_LIFF_URL}?tab=repairs"],
       ["❓ 說明", "message", "說明"]

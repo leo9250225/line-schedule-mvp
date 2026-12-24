@@ -47,8 +47,14 @@ web/
   index.html     保全頁（櫃台：登記／領件／待領／訪客／巡邏報修；班表；劃休）
   resident.html  住戶頁（綁定、公告、我的包裹＋領件 QR、訪客、公設、報修、管理費、投票）
   visitor.html   訪客通行證（公開頁，不用登入；住戶用 LINE 傳連結給訪客）
-  admin.html     後台（系統商：客戶公司、模組、開通精靈；總幹事：住戶名冊、公告、包裹、訪客、公設、報修；委員：公告、公設、報修＋大額核准、管理費帳單與報表（唯讀）、投票；
-                 公司主管另有案場、保全、劃休、班表）
+  admin.html     管理入口，依身分分成三個後台（每人只看到自己的；有多個身分才出現「⇄ 切換」）：
+                   📋 社區管理 ?c=community  總幹事、委員。從社區官方帳號的「管理選單」進入；首頁是「今天要處理的事」
+                                            （待審核住戶、逾期包裹、待派工報修…），社區跟著身分自動帶入，管多個社區才有切換
+                   🏢 公司管理 ?c=company    保全公司主管。從保全頁右上角「公司管理」進入；案場、保全、班表、劃休，
+                                            邀請總幹事／委員改成產生 QR Code，對方用 LINE 掃描即綁定
+                   🛰️ 系統商後台 ?c=platform  開通人員。固定網址（建議用電腦開）；客戶公司、模組授權、開通精靈
+                 舊連結 ?tab=repairs 等仍可用，會自動進社區管理
+  admin-community.js / admin-company.js / admin-platform.js  三個後台各自的畫面
   common.js / style.css / config.js / vendor/qrcode.js
   richmenu/      三組圖文選單圖片＋richmenus.json（開通精靈從這裡讀）
 tests/           node:test＋PGlite（WASM PostgreSQL，直接套用真的 migration）
@@ -72,7 +78,7 @@ npm run dev         # http://localhost:8787，含示範資料
 | 身分 | 網址 |
 |---|---|
 | 系統商（開通人員） | `/admin.html?dev=U_pf` |
-| 公司主管 | `/admin.html?dev=U_admin` |
+| 公司主管 | `/admin.html?dev=U_admin`（公司管理；也能進自己公司社區的社區管理） |
 | 總幹事 | `/admin.html?dev=U_mgr` |
 | 保全 | `/index.html?dev=U_guard` |
 | 管委會委員 | `/admin.html?dev=U_cm` |

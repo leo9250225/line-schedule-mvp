@@ -225,6 +225,12 @@ async function start() {
   ME = await api('me');
   if (!ME.guard) return renderGuardBind();
   $('#who').textContent = ME.guard.name;
+  // 公司主管：右上角多一顆「公司管理」，在 LINE 裡用管理頁的 LIFF 開（自動登入）
+  if (ME.guard.role === 'admin' && !$('#coBtn')) {
+    const dev = new URLSearchParams(location.search).get('dev');
+    const href = CFG.dev ? `admin.html?c=company${dev ? '&dev=' + encodeURIComponent(dev) : ''}` : `https://liff.line.me/${CFG.liffId.admin}?c=company`;
+    $('header').insertAdjacentHTML('beforeend', `<a id="coBtn" class="switch" href="${esc(href)}" style="text-decoration:none">🏢 公司管理</a>`);
+  }
   // 櫃台社區：主要派駐社區＋今天有班的社區（保全常在多個社區之間調度）
   COUNTER_SITES = ME.sites.filter((s) => ME.counter_site_ids.includes(s.id));
   const last = localStorage.getItem('counterSite');
